@@ -3,6 +3,11 @@ let conn = null;
 let isConnected = false;
 let qrCode = null;
 let gruposIds = []; // IDs resolvidos dos grupos destino
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let isConnecting = false;
+
+const FALLBACK_WA_VERSION = [2, 3000, 1056616254];
 
 // Inicialização do WhatsApp
 const {
@@ -10,6 +15,7 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const express = require("express");
@@ -57,16 +63,62 @@ function formatarErroWhatsApp(error) {
   };
 }
 
+async function resolveWhatsAppVersion() {
+  // Prioriza a revisão atual do WhatsApp Web para evitar erro 405 por versão defasada no repo do Baileys
+  try {
+    const waWeb = await fetchLatestWaWebVersion();
+    if (waWeb?.isLatest && Array.isArray(waWeb.version)) {
+      return { version: waWeb.version, source: "wa-web" };
+    }
+  } catch (err) {
+    console.warn("Erro ao buscar versão do WhatsApp Web:", err?.message || err);
+  }
+
+  try {
+    const baileys = await fetchLatestBaileysVersion();
+    if (baileys?.isLatest && Array.isArray(baileys.version)) {
+      const version =
+        baileys.version[2] >= FALLBACK_WA_VERSION[2]
+          ? baileys.version
+          : FALLBACK_WA_VERSION;
+      return {
+        version,
+        source: version === baileys.version ? "baileys-repo" : "fallback",
+      };
+    }
+  } catch (err) {
+    console.warn("Erro ao buscar versão do Baileys:", err?.message || err);
+  }
+
+  return { version: FALLBACK_WA_VERSION, source: "fallback" };
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+  }
+  const delayMs = Math.min(30000, 3000 * Math.pow(2, reconnectAttempts));
+  reconnectAttempts += 1;
+  console.log(`Agendando reconexão do WhatsApp em ${Math.round(delayMs / 1000)}s...`);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectToWhatsApp();
+  }, delayMs);
+}
+
 async function connectToWhatsApp() {
+  if (isConnecting) return;
+  isConnecting = true;
+
   try {
     // Usar armazenamento de autenticação em múltiplos arquivos
     const { state, saveCreds } = await useMultiFileAuthState(
       "./bot/auth_info_baileys"
     );
 
-    // Criar socket do WhatsApp
-    const { version } = await fetchLatestBaileysVersion();
-    console.log("baileys version", version);
+    // Buscar versão mais recente do WhatsApp Web (evita erro 405 Connection Failure)
+    const { version, source } = await resolveWhatsAppVersion();
+    console.log("baileys version", version, `(fonte: ${source})`);
 
     conn = makeWASocket({
       auth: state,
@@ -111,6 +163,11 @@ async function connectToWhatsApp() {
       if (connection === "open") {
         isConnected = true;
         qrCode = null;
+        reconnectAttempts = 0;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         console.log("Conectado ao WhatsApp");
 
         // Resolver e salvar IDs dos grupos configurados
@@ -139,9 +196,8 @@ async function connectToWhatsApp() {
       // Se desconectado
       if (connection === "close") {
         isConnected = false;
-        const shouldReconnect =
-          lastDisconnect?.error?.output?.statusCode !==
-          DisconnectReason.loggedOut;
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
         console.log(
           "Conexão fechada devido a ",
@@ -150,14 +206,17 @@ async function connectToWhatsApp() {
           shouldReconnect
         );
 
-        // Reconectar se não estiver deslogado
+        // Reconectar com backoff se não estiver deslogado
         if (shouldReconnect) {
-          connectToWhatsApp();
+          scheduleReconnect();
         }
       }
     });
   } catch (error) {
     console.error("Erro na conexão com WhatsApp:", error);
+    scheduleReconnect();
+  } finally {
+    isConnecting = false;
   }
 }
 
