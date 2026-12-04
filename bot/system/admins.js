@@ -1613,10 +1613,10 @@ const formatarMoedaBR = (valor) => {
                             </tr>
                         </table>
 
-                        <!-- Botão Roxo: Acessar Carteira -->
-                        <div style="text-align: center; margin: 18px 0 25px;">
-                            <a href="${urlCarteira}" target="_blank" style="background-color: #6f42c1; color: #ffffff; padding: 13px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block; max-width: 100%; box-sizing: border-box;">ACESSAR CARTEIRA</a>
-                        </div>
+                        // <!-- Botão Roxo: Acessar Carteira -->
+                        // <div style="text-align: center; margin: 18px 0 25px;">
+                        //     <a href="${urlCarteira}" target="_blank" style="background-color: #6f42c1; color: #ffffff; padding: 13px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block; max-width: 100%; box-sizing: border-box;">ACESSAR CARTEIRA</a>
+                        // </div>
 
                         <!-- Rodapé interno -->
                         <div style="margin-top: 20px; text-align: center; padding: 15px; border: 1px solid #e3e6e9; border-radius: 4px; background-color: #ffffff;">
