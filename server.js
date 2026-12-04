@@ -339,7 +339,8 @@ function extrairParametroId(req) {
   }
 
   const pares = rawQuery.split("&");
-  const valoresEncontrados = [];
+  const valoresId = [];
+  const valoresCodigoLegado = [];
 
   for (const par of pares) {
     if (par === "") continue;
@@ -351,30 +352,46 @@ function extrairParametroId(req) {
     try {
       decodedKey = decodeURIComponent(rawKey.replace(/\+/g, " "));
     } catch {
-      if (rawKey === "id") {
+      if (rawKey === "id" || rawKey === "codigo") {
         return { presente: true, formatoValido: false, valor: null };
       }
       continue;
     }
 
-    if (decodedKey === "id") {
+    if (decodedKey === "id" || decodedKey === "codigo") {
       if (eqIdx === -1) {
         return { presente: true, formatoValido: false, valor: "" };
       }
       try {
         const decodedVal = decodeURIComponent(rawVal.replace(/\+/g, " "));
-        valoresEncontrados.push(decodedVal);
+        if (decodedKey === "id") {
+          valoresId.push(decodedVal);
+        } else {
+          valoresCodigoLegado.push(decodedVal);
+        }
       } catch {
         return { presente: true, formatoValido: false, valor: null };
       }
     }
   }
 
+  // Prioriza estritamente ?id=CODIGO; aceita ?codigo=CODIGO apenas para compatibilidade com links de e-mails já enviados pelo bot
+  const valoresEncontrados = valoresId.length > 0 ? valoresId : valoresCodigoLegado;
+
   if (valoresEncontrados.length === 0) {
     return { presente: false, formatoValido: true, valor: null };
   }
 
   if (valoresEncontrados.length > 1) {
+    return { presente: true, formatoValido: false, valor: null };
+  }
+
+  // Se ambos ?id= e ?codigo= forem enviados, exige que não divirjam
+  if (
+    valoresId.length === 1 &&
+    valoresCodigoLegado.length > 0 &&
+    (valoresCodigoLegado.length > 1 || valoresCodigoLegado[0] !== valoresId[0])
+  ) {
     return { presente: true, formatoValido: false, valor: null };
   }
 
