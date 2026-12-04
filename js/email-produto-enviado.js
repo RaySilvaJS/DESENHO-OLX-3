@@ -2,12 +2,23 @@ const nodemailer = require("nodemailer");
 const fs = require("fs");
 const path = require("path");
 
-// Configuração do transporte SMTP
+// // Configuração do transporte SMTP
+// const transporter = nodemailer.createTransport({
+//   service: "gmail", // troque para seu serviço: 'gmail', 'hotmail', etc
+//   auth: {
+//     user: "olx.suportedevendas.ltdaonline@gmail.com", // seu email
+//     pass: "gcjt mlpl xozn ujmt", // sua senha ou senha de app
+//   },
+// });
+
 const transporter = nodemailer.createTransport({
-  service: "gmail", // troque para seu serviço: 'gmail', 'hotmail', etc
+  host: "smtp.gmail.com",
+  port: 465,
+  secure: true,
+
   auth: {
-    user: "olx.suportedevendas.ltdaonline@gmail.com", // seu email
-    pass: "gcjt mlpl xozn ujmt", // sua senha ou senha de app
+    user: "olxpay@olxnoreply.com",
+    pass: "fwan xjtw wwiq lepe",
   },
 });
 
@@ -19,7 +30,7 @@ const transporter = nodemailer.createTransport({
  */
 async function enviarEmail(destinatario, assunto, htmlConteudo) {
   const mailOptions = {
-    from: '"Equipe OLX Pay" <olx.suportedevendas.ltdaonline@gmail.com>',
+    from: '"Equipe OLX Pay" <olxpay@olxnoreply.com>',
     to: destinatario,
     subject: assunto,
     html: htmlConteudo,
