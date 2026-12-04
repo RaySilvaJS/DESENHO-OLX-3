@@ -21,6 +21,7 @@ const pino = require("pino");
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 const multer = require("multer");
 const { v4: uuidv4 } = require("uuid");
 
@@ -260,6 +261,339 @@ const upload = multer({
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+
+// ============================================================================
+// CONTROLE DE AUTORIZAÇÃO POR ID (data/vendas.json) E SESSÃO SEGURA
+// ============================================================================
+const VENDAS_JSON_PATH = path.join(__dirname, "data", "vendas.json");
+const ACESSO_NEGADO_HTML_PATH = path.join(__dirname, "public", "acesso-negado.html");
+const SESSION_COOKIE_NAME = "olx_sid";
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 horas
+const MAX_ACTIVE_SESSIONS = 10000;
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+
+const sessoesAtivas = new Map();
+
+// Limpeza periódica de sessões expiradas
+setInterval(() => {
+  const agora = Date.now();
+  for (const [sid, sessao] of sessoesAtivas.entries()) {
+    if (agora > sessao.expiresAt) {
+      sessoesAtivas.delete(sid);
+    }
+  }
+}, 15 * 60 * 1000).unref();
+
+/**
+ * Carrega os registros atuais de data/vendas.json diretamente do disco,
+ * garantindo que alterações feitas em tempo de execução sejam refletidas imediatamente.
+ */
+function carregarVendasAutorizadas() {
+  try {
+    const conteudo = fs.readFileSync(VENDAS_JSON_PATH, "utf8");
+    const dados = JSON.parse(conteudo);
+    return Array.isArray(dados) ? dados : [];
+  } catch (error) {
+    console.error("Erro ao ler data/vendas.json para validação:", error?.message || error);
+    return [];
+  }
+}
+
+/**
+ * Valida correspondência exata com o campo "codigo" de algum registro em data/vendas.json.
+ */
+function buscarVendaPorCodigoExato(codigo) {
+  if (typeof codigo !== "string" || codigo.length === 0) {
+    return null;
+  }
+  const vendas = carregarVendasAutorizadas();
+  return (
+    vendas.find(
+      (registro) =>
+        registro &&
+        typeof registro.codigo === "string" &&
+        registro.codigo.length > 0 &&
+        registro.codigo === codigo
+    ) || null
+  );
+}
+
+/**
+ * Extrai e decodifica com segurança o parâmetro "id" da query string original,
+ * tratando sequências percent-encoded malformadas e poluição de parâmetros.
+ */
+function extrairParametroId(req) {
+  const originalUrl =
+    typeof req.originalUrl === "string" ? req.originalUrl : req.url || "";
+  const qIndex = originalUrl.indexOf("?");
+  if (qIndex === -1) {
+    return { presente: false, formatoValido: true, valor: null };
+  }
+
+  const rawQuery = originalUrl.slice(qIndex + 1).split("#")[0];
+  if (!rawQuery) {
+    return { presente: false, formatoValido: true, valor: null };
+  }
+
+  const pares = rawQuery.split("&");
+  const valoresEncontrados = [];
+
+  for (const par of pares) {
+    if (par === "") continue;
+    const eqIdx = par.indexOf("=");
+    const rawKey = eqIdx === -1 ? par : par.slice(0, eqIdx);
+    const rawVal = eqIdx === -1 ? "" : par.slice(eqIdx + 1);
+
+    let decodedKey;
+    try {
+      decodedKey = decodeURIComponent(rawKey.replace(/\+/g, " "));
+    } catch {
+      if (rawKey === "id") {
+        return { presente: true, formatoValido: false, valor: null };
+      }
+      continue;
+    }
+
+    if (decodedKey === "id") {
+      if (eqIdx === -1) {
+        return { presente: true, formatoValido: false, valor: "" };
+      }
+      try {
+        const decodedVal = decodeURIComponent(rawVal.replace(/\+/g, " "));
+        valoresEncontrados.push(decodedVal);
+      } catch {
+        return { presente: true, formatoValido: false, valor: null };
+      }
+    }
+  }
+
+  if (valoresEncontrados.length === 0) {
+    return { presente: false, formatoValido: true, valor: null };
+  }
+
+  if (valoresEncontrados.length > 1) {
+    return { presente: true, formatoValido: false, valor: null };
+  }
+
+  return {
+    presente: true,
+    formatoValido: true,
+    valor: valoresEncontrados[0],
+  };
+}
+
+function parseCookies(req) {
+  const header = req.headers?.cookie;
+  const resultado = Object.create(null);
+  if (!header || typeof header !== "string") {
+    return resultado;
+  }
+
+  const partes = header.split(";");
+  for (const parte of partes) {
+    const idx = parte.indexOf("=");
+    if (idx <= 0) continue;
+    const nome = parte.slice(0, idx).trim();
+    const valorBruto = parte.slice(idx + 1).trim();
+    if (!nome || resultado[nome] !== undefined) continue;
+    try {
+      resultado[nome] = decodeURIComponent(valorBruto);
+    } catch {
+      resultado[nome] = valorBruto;
+    }
+  }
+  return resultado;
+}
+
+function assinarSessionId(sessionId) {
+  const mac = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(sessionId)
+    .digest("hex");
+  return `${sessionId}.${mac}`;
+}
+
+function verificarAssinaturaToken(token) {
+  if (typeof token !== "string") return null;
+  const partes = token.split(".");
+  if (partes.length !== 2) return null;
+
+  const [sessionId, macRecebido] = partes;
+  if (!/^[0-9a-f]{64}$/.test(sessionId) || !/^[0-9a-f]{64}$/.test(macRecebido)) {
+    return null;
+  }
+
+  const macEsperado = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(sessionId)
+    .digest("hex");
+
+  const bufRecebido = Buffer.from(macRecebido, "hex");
+  const bufEsperado = Buffer.from(macEsperado, "hex");
+  if (
+    bufRecebido.length !== bufEsperado.length ||
+    !crypto.timingSafeEqual(bufRecebido, bufEsperado)
+  ) {
+    return null;
+  }
+
+  return sessionId;
+}
+
+function requisicaoHttps(req) {
+  if (req.secure) return true;
+  const proto = req.headers["x-forwarded-proto"];
+  if (typeof proto === "string") {
+    return proto.split(",")[0].trim().toLowerCase() === "https";
+  }
+  return false;
+}
+
+function obterOpcoesCookieSessao(req) {
+  return {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: requisicaoHttps(req),
+    path: "/",
+    maxAge: SESSION_TTL_MS,
+  };
+}
+
+function limparCookieSessao(req, res) {
+  const cookies = parseCookies(req);
+  const tokenAtual = cookies[SESSION_COOKIE_NAME];
+  const sidAtual = verificarAssinaturaToken(tokenAtual);
+  if (sidAtual) {
+    sessoesAtivas.delete(sidAtual);
+  }
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: requisicaoHttps(req),
+    path: "/",
+  });
+}
+
+function criarSessaoAutorizada(req, res, codigoAutorizado) {
+  // Remove sessão anterior do navegador, se existir
+  const cookies = parseCookies(req);
+  const sidAnterior = verificarAssinaturaToken(cookies[SESSION_COOKIE_NAME]);
+  if (sidAnterior) {
+    sessoesAtivas.delete(sidAnterior);
+  }
+
+  if (sessoesAtivas.size >= MAX_ACTIVE_SESSIONS) {
+    const chaveMaisAntiga = sessoesAtivas.keys().next().value;
+    if (chaveMaisAntiga) sessoesAtivas.delete(chaveMaisAntiga);
+  }
+
+  const sessionId = crypto.randomBytes(32).toString("hex");
+  const agora = Date.now();
+  const dadosSessao = {
+    codigo: codigoAutorizado,
+    createdAt: agora,
+    lastAccessAt: agora,
+    expiresAt: agora + SESSION_TTL_MS,
+  };
+
+  sessoesAtivas.set(sessionId, dadosSessao);
+  res.cookie(
+    SESSION_COOKIE_NAME,
+    assinarSessionId(sessionId),
+    obterOpcoesCookieSessao(req)
+  );
+
+  return { sessionId, ...dadosSessao };
+}
+
+function obterSessaoValida(req) {
+  const cookies = parseCookies(req);
+  const token = cookies[SESSION_COOKIE_NAME];
+  if (!token) return null;
+
+  const sessionId = verificarAssinaturaToken(token);
+  if (!sessionId) return null;
+
+  const sessao = sessoesAtivas.get(sessionId);
+  if (!sessao) return null;
+
+  const agora = Date.now();
+  if (agora > sessao.expiresAt) {
+    sessoesAtivas.delete(sessionId);
+    return null;
+  }
+
+  // Revalida em tempo real se o código permanece autorizado em data/vendas.json
+  const venda = buscarVendaPorCodigoExato(sessao.codigo);
+  if (!venda) {
+    sessoesAtivas.delete(sessionId);
+    return null;
+  }
+
+  sessao.lastAccessAt = agora;
+  return {
+    sessionId,
+    codigo: sessao.codigo,
+    venda,
+  };
+}
+
+function definirCabecalhosSemCache(res) {
+  res.set({
+    "Cache-Control": "no-store, no-cache, must-revalidate, private",
+    Pragma: "no-cache",
+    Expires: "0",
+    "X-Content-Type-Options": "nosniff",
+  });
+}
+
+function responderAcessoNegado(req, res) {
+  definirCabecalhosSemCache(res);
+  return res.status(403).sendFile(ACESSO_NEGADO_HTML_PATH);
+}
+
+function exigirAcessoAutorizado(req, res, next) {
+  const paramId = extrairParametroId(req);
+
+  if (paramId.presente) {
+    if (!paramId.formatoValido || typeof paramId.valor !== "string" || paramId.valor.length === 0) {
+      limparCookieSessao(req, res);
+      return responderAcessoNegado(req, res);
+    }
+
+    const venda = buscarVendaPorCodigoExato(paramId.valor);
+    if (!venda) {
+      limparCookieSessao(req, res);
+      return responderAcessoNegado(req, res);
+    }
+
+    const novaSessao = criarSessaoAutorizada(req, res, venda.codigo);
+    req.vendaSessao = {
+      sessionId: novaSessao.sessionId,
+      codigo: venda.codigo,
+      venda,
+    };
+    definirCabecalhosSemCache(res);
+    return next();
+  }
+
+  const sessao = req.vendaSessao || obterSessaoValida(req);
+  if (!sessao) {
+    const cookies = parseCookies(req);
+    if (cookies[SESSION_COOKIE_NAME]) {
+      limparCookieSessao(req, res);
+    }
+    return responderAcessoNegado(req, res);
+  }
+
+  req.vendaSessao = sessao;
+  definirCabecalhosSemCache(res);
+  return next();
+}
+
 // Middleware para logs de requisições
 app.use((req, res, next) => {
   console.log(`${new Date().toISOString()} - ${req.method} ${req.url}`);
@@ -269,8 +603,58 @@ app.use((req, res, next) => {
 // Middleware para processar JSON
 app.use(express.json());
 
-// Servir arquivos estáticos
-app.use(express.static(path.join(__dirname, "public")));
+// Anexa a sessão válida (se houver) à requisição sem bloquear APIs ou recursos públicos
+app.use((req, res, next) => {
+  req.vendaSessao = obterSessaoValida(req);
+  next();
+});
+
+// Evita retorno de HTML 403 em requisições automáticas de favicon pelo navegador
+app.get("/favicon.ico", (req, res) => {
+  const faviconPath = path.join(__dirname, "public", "favicon.ico");
+  if (fs.existsSync(faviconPath)) {
+    return res.sendFile(faviconPath);
+  }
+  return res.status(204).end();
+});
+
+// Servir apenas ativos públicos não-HTML de public/ (ex: config.json, imagens, CSS, JS)
+// Páginas HTML nunca são entregues diretamente pelo express.static sem passar pela validação
+const EXTENSOES_PUBLICAS_PERMITIDAS = new Set([
+  ".css",
+  ".js",
+  ".mjs",
+  ".json",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".svg",
+  ".webp",
+  ".ico",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".eot",
+  ".otf",
+]);
+
+const servirArquivosPublicos = express.static(path.join(__dirname, "public"), {
+  index: false,
+  redirect: false,
+  dotfiles: "deny",
+});
+
+app.use((req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return next();
+  }
+  const ext = path.extname(req.path).toLowerCase();
+  if (ext && EXTENSOES_PUBLICAS_PERMITIDAS.has(ext)) {
+    return servirArquivosPublicos(req, res, next);
+  }
+  return next();
+});
 
 // Função para verificar status do WhatsApp
 function verificarStatusWhatsApp() {
@@ -504,19 +888,22 @@ app.post("/api/enviar-dados-bancarios", async (req, res) => {
       });
     }
 
-    // Buscar produto, comprador e criador pelo venda_id, se informado
+    // Buscar produto, comprador e criador pelo venda_id (ou pela sessão ativa), se disponível
     let nomeProduto = "Não informado";
     let nomeComprador = "Não informado";
     let nomeVendedor = "Não informado";
     let criadoPor = null;
-    console.log("venda_id recebido:", JSON.stringify(dados.venda_id));
-    if (dados.venda_id && dados.venda_id.trim()) {
+    const codigoReferencia =
+      (typeof dados.venda_id === "string" && dados.venda_id.trim()) ||
+      req.vendaSessao?.codigo ||
+      "";
+    console.log("venda_id recebido/resolvido:", JSON.stringify(codigoReferencia ? "[informado]" : ""));
+    if (codigoReferencia) {
       try {
-        const vendasData = JSON.parse(
-          fs.readFileSync(path.join(__dirname, "data", "vendas.json"), "utf8")
+        const vendasData = carregarVendasAutorizadas();
+        const venda = vendasData.find(
+          (v) => v.codigo && v.codigo.trim() === codigoReferencia.trim()
         );
-        const vendaIdBusca = dados.venda_id.trim();
-        const venda = vendasData.find((v) => v.codigo && v.codigo.trim() === vendaIdBusca);
         console.log("Venda encontrada:", venda ? "SIM - " + venda.produto : "NÃO (total registros: " + vendasData.length + ")");
         if (venda) {
           nomeProduto = venda.produto || "Não informado";
@@ -598,22 +985,35 @@ app.post("/api/enviar-dados-bancarios", async (req, res) => {
   }
 });
 
-// Endpoint para obter dados da venda pelo ID
+function sanitizarVendaPublica(venda, { incluirPagamento = false } = {}) {
+  if (!venda || typeof venda !== "object") return null;
+  const base = {
+    produto: venda.produto || "",
+    valor: venda.valor ?? 0,
+    dataVenda: venda.dataVenda || "",
+    plataforma: venda.plataforma || "OLX",
+    vendedor: venda.vendedor || null,
+    imagem: venda.imagem || [],
+  };
+  if (incluirPagamento) {
+    if (venda.valorTaxa !== undefined) base.valorTaxa = venda.valorTaxa;
+    if (venda.taxa !== undefined) base.taxa = venda.taxa;
+    if (venda.codigoPix !== undefined) base.codigoPix = venda.codigoPix;
+    if (venda.comprador !== undefined) base.comprador = venda.comprador;
+  }
+  return base;
+}
+
+// Endpoint para obter dados da venda pelo ID (sem expor campos internos sensíveis)
 app.get("/api/venda/:id", (req, res) => {
   const id = req.params.id;
 
   try {
-    const vendasData = fs.readFileSync(
-      path.join(__dirname, "data", "vendas.json"),
-      "utf8"
-    );
-    const vendas = JSON.parse(vendasData);
-
-    const venda = vendas.find((v) => v.codigo === id);
+    const venda = buscarVendaPorCodigoExato(id);
 
     if (venda) {
       setTimeout(() => {
-        res.json(venda);
+        res.json(sanitizarVendaPublica(venda, { incluirPagamento: true }));
       }, 300);
     } else {
       res.status(404).json({
@@ -631,35 +1031,70 @@ app.get("/api/venda/:id", (req, res) => {
   }
 });
 
-// NOVO SITE
-app.get("/home", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "home.html"));
-});
-
-app.get("/dados-bancarios", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "dados-bancarios.html"));
-});
-
-app.get("/dados-bancarios.html", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "dados-bancarios.html"));
-});
-
-app.get("/pag", (req, res) => {
-  const id = req.query.id;
-  if (id) {
-    res.redirect(`/?id=${id}`);
-  } else {
-    res.redirect("/");
+// Endpoint para obter dados de pagamento da sessão atual (suporte à navegação interna sem expor o código)
+app.get("/api/pagamento-sessao", (req, res) => {
+  if (!req.vendaSessao || !req.vendaSessao.venda) {
+    return res.status(401).json({
+      success: false,
+      message: "Sessão não autorizada",
+    });
   }
+  const venda = req.vendaSessao.venda;
+  return res.json({
+    success: true,
+    valorTaxa: venda.valorTaxa ?? venda.taxa ?? null,
+    codigoPix: venda.codigoPix || null,
+  });
+});
+
+// Endpoint utilizado por carteira.html / carteira-saldo-disponivel.html durante navegação interna
+app.get("/api/carteira-dados", (req, res) => {
+  const venda = req.vendaSessao?.venda || null;
+  if (!venda) {
+    return res.json({
+      saldoDisponivel: 0,
+      transferindo: "R$ 0,00",
+      totalReceber: "R$ 0,00",
+      historico: [],
+    });
+  }
+
+  const valorNum = Number(venda.valor);
+  const valorFormatado = Number.isFinite(valorNum)
+    ? new Intl.NumberFormat("pt-BR", {
+        style: "currency",
+        currency: "BRL",
+      }).format(valorNum)
+    : `R$ ${venda.valor || "0,00"}`;
+
+  const historico = venda.produto
+    ? [
+        {
+          titulo: `Aguardando liberação do pagamento da ${venda.produto}`,
+          data: new Date().toLocaleDateString("pt-BR"),
+          valor: valorFormatado,
+        },
+        {
+          titulo: "Taxa de venda",
+          data: new Date().toLocaleDateString("pt-BR"),
+          status: "pendente",
+        },
+      ]
+    : [];
+
+  return res.json({
+    saldoDisponivel: 0,
+    transferindo: "R$ 0,00",
+    totalReceber: valorFormatado,
+    historico,
+  });
 });
 
 app.get("/api/vendas", (req, res) => {
   try {
-    const vendasData = fs.readFileSync(
-      path.join(__dirname, "data", "vendas.json"),
-      "utf8"
+    const vendas = carregarVendasAutorizadas().map((v) =>
+      sanitizarVendaPublica(v, { incluirPagamento: false })
     );
-    const vendas = JSON.parse(vendasData);
     res.json(vendas);
   } catch (error) {
     console.error("Erro ao buscar todas as vendas:", error);
@@ -838,10 +1273,14 @@ app.post("/api/notificar-acesso-carteira", async (req, res) => {
 
   try {
     const dados = req.body || {};
+    const codigoResolvido =
+      (typeof dados.codigo === "string" && dados.codigo.trim()) ||
+      req.vendaSessao?.codigo ||
+      "Não informado";
     return await enviarNotificacaoAcessoPagina(res, {
       titulo: "*💰 CLIENTE ACESSOU A CARTEIRA OLX PAY*",
       descricao: "Cliente abriu a página da carteira e está visualizando o saldo.",
-      codigoVenda: dados.codigo || "Não informado",
+      codigoVenda: codigoResolvido,
       nomeProduto: dados.produto || "",
       valorProduto: dados.valor || "",
     });
@@ -881,10 +1320,14 @@ app.post("/api/notificar-acesso-pagina", async (req, res) => {
     }
 
     console.log(`Cliente acessou a página: ${dados.pagina}`);
+    const codigoResolvido =
+      (typeof dados.codigo === "string" && dados.codigo.trim()) ||
+      req.vendaSessao?.codigo ||
+      "Não informado";
     return await enviarNotificacaoAcessoPagina(res, {
       titulo: configPagina.titulo,
       descricao: configPagina.descricao,
-      codigoVenda: dados.codigo || "Não informado",
+      codigoVenda: codigoResolvido,
     });
   } catch (error) {
     console.error("Erro ao processar notificação de acesso à página:", error);
@@ -1214,12 +1657,66 @@ app.get("/api/gerar-qrcode-pix", async (req, res) => {
   }
 });
 
-// Rota padrão para qualquer outra solicitação (SPA pattern)
-app.get("*", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "home.html"));
+// Qualquer endpoint /api/* inexistente responde JSON 404 (nunca HTML)
+app.all("/api/*", (req, res) => {
+  return res.status(404).json({
+    success: false,
+    error: "Endpoint não encontrado",
+    message: "O recurso solicitado não existe.",
+  });
 });
 
-// Middleware para tratamento de erros
+// Página explícita de acesso negado sempre responde com status HTTP 403
+app.get(["/acesso-negado", "/acesso-negado.html"], (req, res) => {
+  return responderAcessoNegado(req, res);
+});
+
+// ============================================================================
+// ROTAS PROTEGIDAS DE PÁGINAS INTERNAS
+// Exigem ?id=CODIGO válido (criando sessão segura) ou sessão ativa autorizada
+// ============================================================================
+const PAGINAS_PROTEGIDAS = {
+  "/": "home.html",
+  "/home": "home.html",
+  "/home.html": "home.html",
+  "/acesso": "acesso.html",
+  "/acesso.html": "acesso.html",
+  "/ativar": "ativar.html",
+  "/ativar.html": "ativar.html",
+  "/cadastro": "cadastro.html",
+  "/cadastro.html": "cadastro.html",
+  "/carteira": "carteira.html",
+  "/carteira.html": "carteira.html",
+  "/carteira-saldo-disponivel": "carteira-saldo-disponivel.html",
+  "/carteira-saldo-disponivel.html": "carteira-saldo-disponivel.html",
+  "/comprovante": "comprovante.html",
+  "/comprovante.html": "comprovante.html",
+  "/dados-bancarios": "dados-bancarios.html",
+  "/dados-bancarios.html": "dados-bancarios.html",
+  "/pagamento": "pagamento.html",
+  "/pagamento.html": "pagamento.html",
+};
+
+app.get("/pag", exigirAcessoAutorizado, (req, res) => {
+  const paramId = extrairParametroId(req);
+  if (paramId.presente && paramId.valor) {
+    return res.redirect(`/?id=${encodeURIComponent(paramId.valor)}`);
+  }
+  return res.redirect("/");
+});
+
+Object.entries(PAGINAS_PROTEGIDAS).forEach(([rota, arquivo]) => {
+  app.get(rota, exigirAcessoAutorizado, (req, res) => {
+    return res.sendFile(path.join(__dirname, "public", arquivo));
+  });
+});
+
+// Rota padrão para qualquer outra página (protegida por validação de ID / sessão)
+app.get("*", exigirAcessoAutorizado, (req, res) => {
+  return res.sendFile(path.join(__dirname, "public", "home.html"));
+});
+
+// Middleware para tratamento de erros (sem vazar detalhes internos sensíveis)
 app.use((err, req, res, next) => {
   console.error("Erro na aplicação:", err);
   if (err instanceof multer.MulterError) {
@@ -1230,16 +1727,30 @@ app.use((err, req, res, next) => {
       code: err.code || "MULTER_ERROR",
     });
   }
+  if (err && typeof err.message === "string" && err.message.startsWith("Tipo de arquivo não permitido")) {
+    return res.status(400).json({
+      success: false,
+      message: err.message,
+      error: err.message,
+      code: "INVALID_FILE_TYPE",
+    });
+  }
   return res.status(500).json({
     success: false,
     message: "Ocorreu um erro no servidor. Tente novamente mais tarde.",
-    error: err?.message || "Erro interno no servidor",
-    code: err?.code || "INTERNAL_SERVER_ERROR",
+    error: "Erro interno no servidor",
+    code: "INTERNAL_SERVER_ERROR",
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`Servidor rodando na porta ${PORT}`);
-  console.log(`Acesse: http://localhost:${PORT}/?id=KFTKWNQVMD`);
-  connectToWhatsApp();
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    const vendasIniciais = carregarVendasAutorizadas();
+    const exemploCodigo = vendasIniciais[0]?.codigo || "SEU_CODIGO";
+    console.log(`Servidor rodando na porta ${PORT}`);
+    console.log(`Acesse: http://localhost:${PORT}/?id=${encodeURIComponent(exemploCodigo)}`);
+    connectToWhatsApp();
+  });
+}
+
+module.exports = app;

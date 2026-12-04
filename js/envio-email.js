@@ -101,7 +101,7 @@ async function enviarEmMassa(
   const valorProduto = produto.valor;
   const nomeComprador = produto.comprador;
 
-  const linkProduto = `${config.urlBase}/?id=${codigoVenda}`;
+  const linkProduto = `${config.urlBase}/?id=${encodeURIComponent(codigoVenda)}`;
 
   // Contadores para estatísticas
   let enviados = 0;

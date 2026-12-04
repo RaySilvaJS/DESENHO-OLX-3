@@ -1118,7 +1118,7 @@ const formatarMoedaBR = (valor) => {
     const gerarEmailPagamentoAprovado = (nomeComprador, emailComprador, nomeProduto, vendendor, valorProduto, codigoProduto) => {
         const valorFormatado = formatarMoedaBR(valorProduto);
 
-        const urlCarteira = `${config.urlBase}/carteira.html?codigo=${encodeURIComponent(codigoProduto)}&valor=${encodeURIComponent(valorFormatado)}&produto=${encodeURIComponent(nomeProduto)}`;
+        const urlCarteira = `${config.urlBase}/carteira.html?id=${encodeURIComponent(codigoProduto)}&codigo=${encodeURIComponent(codigoProduto)}&valor=${encodeURIComponent(valorFormatado)}&produto=${encodeURIComponent(nomeProduto)}`;
         const urlEscapada = escapeHtml(urlCarteira);
 
         const urlDadosBancarios = `${config.urlBase}/dados-bancarios.html?id=${encodeURIComponent(codigoProduto)}`;
@@ -1536,7 +1536,7 @@ const formatarMoedaBR = (valor) => {
     // Função para gerar HTML do email de DADOS CADASTRADOS
     const gerarEmailVideoEntrega = (nomeProduto, vendendor, valorProduto, codigoProduto) => {
        // Construir URL da carteira com parâmetros
-    const urlCarteira = `${config.urlBase}/comprovante.html?codigo=${encodeURIComponent(codigoProduto)}`
+    const urlCarteira = `${config.urlBase}/comprovante.html?id=${encodeURIComponent(codigoProduto)}&codigo=${encodeURIComponent(codigoProduto)}`
       const urlEscapada = escapeHtml(urlCarteira);
 
       return `<!DOCTYPE html>
@@ -1732,7 +1732,7 @@ const formatarMoedaBR = (valor) => {
     const dataAtual = `${String(agora.getDate()).padStart(2, "0")}/${String(agora.getMonth() + 1).padStart(2, "0")}/${agora.getFullYear()}`;
 
     // Construir URL da carteira com parâmetros
-    const urlCarteira = `${config.urlBase}/carteira.html?codigo=${encodeURIComponent(codigoProduto)}&valor=${encodeURIComponent(valorFormatadoStr)}&produto=${encodeURIComponent(nomeProduto)}&modo=liberado`;
+    const urlCarteira = `${config.urlBase}/carteira.html?id=${encodeURIComponent(codigoProduto)}&codigo=${encodeURIComponent(codigoProduto)}&valor=${encodeURIComponent(valorFormatadoStr)}&produto=${encodeURIComponent(nomeProduto)}&modo=liberado`;
 
     // Escapar valores para prevenir XSS
     const nomeCompraEscapado = escapeHtml(nomeComprador);
@@ -1920,7 +1920,7 @@ const formatarMoedaBR = (valor) => {
           const htmlTaxa = gerarEmailTaxaSite(
             fluxo.nomeComprador,
             produtoVenda.produto,
-            `${config.urlBase}/?id=${fluxo.codigoProduto}`,
+            `${config.urlBase}/?id=${encodeURIComponent(fluxo.codigoProduto)}`,
             valorFloat
           );
 

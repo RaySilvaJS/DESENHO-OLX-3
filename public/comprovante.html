@@ -482,9 +482,16 @@
         if (params.get('produto')) {
             document.getElementById('productName').textContent = params.get('produto');
         }
-        if (params.get('pedido')) {
-            pedidoId = params.get('pedido');
+        const codigoOuPedido = params.get('pedido') || params.get('codigo');
+        if (codigoOuPedido) {
+            pedidoId = codigoOuPedido;
             document.getElementById('orderCode').textContent = 'Pedido #' + pedidoId;
+        }
+        if (params.has('id')) {
+            const cleanParams = new URLSearchParams(window.location.search);
+            cleanParams.delete('id');
+            const novaQuery = cleanParams.toString();
+            window.history.replaceState(null, '', window.location.pathname + (novaQuery ? '?' + novaQuery : ''));
         }
 
         function formatBytes(bytes) {

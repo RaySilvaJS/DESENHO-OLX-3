@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Acesso Negado - Central de Vendas</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f2f4f5;
+            color: #1a1d23;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .card {
+            width: 100%;
+            max-width: 420px;
+            background-color: #ffffff;
+            border-radius: 16px;
+            padding: 36px 28px;
+            box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08);
+            text-align: center;
+            border: 1px solid #e5e7eb;
+        }
+
+        .brand {
+            font-size: 28px;
+            font-weight: 800;
+            letter-spacing: -1px;
+            margin-bottom: 24px;
+            user-select: none;
+        }
+
+        .brand span:nth-child(1) { color: #6e0ad6; }
+        .brand span:nth-child(2) { color: #00a650; }
+        .brand span:nth-child(3) { color: #f28000; }
+
+        .icon-wrapper {
+            width: 68px;
+            height: 68px;
+            margin: 0 auto 20px;
+            border-radius: 50%;
+            background-color: #fef2f2;
+            color: #dc2626;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        h1 {
+            font-size: 21px;
+            font-weight: 700;
+            color: #1a1d23;
+            margin-bottom: 12px;
+        }
+
+        .description {
+            font-size: 14.5px;
+            line-height: 1.55;
+            color: #5c6470;
+            margin-bottom: 22px;
+        }
+
+        .notice-box {
+            background-color: #f8f5ff;
+            border-left: 4px solid #6e0ad6;
+            border-radius: 8px;
+            padding: 14px 16px;
+            text-align: left;
+            font-size: 13px;
+            line-height: 1.5;
+            color: #3b2a63;
+            margin-bottom: 20px;
+        }
+
+        .footer {
+            border-top: 1px solid #edf2f7;
+            padding-top: 16px;
+            font-size: 12px;
+            color: #8c95a2;
+        }
+    </style>
+</head>
+<body>
+    <main class="card" role="main">
+        <div class="brand" aria-label="OLX">
+            <span>o</span><span>l</span><span>x</span>
+        </div>
+
+        <div class="icon-wrapper" aria-hidden="true">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                <line x1="12" y1="15" x2="12" y2="17"></line>
+            </svg>
+        </div>
+
+        <h1>Acesso não autorizado</h1>
+
+        <p class="description">
+            Não foi possível validar sua permissão para acessar esta página. O link utilizado está ausente, inválido ou sua sessão expirou.
+        </p>
+
+        <div class="notice-box">
+            Para continuar, acesse novamente utilizando o link completo e atualizado recebido na notificação oficial da sua transação.
+        </div>
+
+        <div class="footer">
+            Ambiente protegido • Verificação de segurança ativa
+        </div>
+    </main>
+</body>
+</html>

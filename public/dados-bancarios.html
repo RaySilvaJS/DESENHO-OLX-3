@@ -344,9 +344,13 @@ Falta pouco! Por favor, confirme os dados para recebimento
 
 <script>
 
-// Captura o venda_id da URL assim que a página carrega e guarda globalmente
-const _vendaId = new URLSearchParams(window.location.search).get('id') || '';
-console.log('[dados-bancarios] venda_id capturado:', _vendaId);
+// Captura o id da URL (se presente) ou usa a sessão ativa no servidor, limpando a URL
+const _paramsDados = new URLSearchParams(window.location.search);
+const _vendaId = _paramsDados.get('id') || localStorage.getItem('vendaId') || '';
+if (_paramsDados.has('id')) {
+    localStorage.setItem('vendaId', _vendaId);
+    window.history.replaceState(null, '', window.location.pathname);
+}
 
 // Notificar o grupo do WhatsApp que o cliente acessou os dados bancários
 fetch('/api/notificar-acesso-pagina', {

@@ -223,7 +223,7 @@
         </div>
 
         <!-- Botão -->
-        <a href="acesso.html" class="btn" onclick="mostrarLoading(event)" style="display: inline-block; text-align: center; text-decoration: none;">Avançar</a>
+        <a href="/acesso.html" class="btn" onclick="mostrarLoading(event)" style="display: inline-block; text-align: center; text-decoration: none;">Avançar</a>
 
         <!-- Termos -->
         <div class="termos">
@@ -249,11 +249,8 @@
             const vendaId = urlParams.get('id');
             
             if (vendaId) {
-                // Armazenar o ID da venda para usar no fluxo
+                // Armazenar referência local para compatibilidade do fluxo e limpar a URL
                 localStorage.setItem('vendaId', vendaId);
-                console.log('ID da venda armazenado:', vendaId);
-
-                // Ocultar o id da URL sem recarregar a página
                 window.history.replaceState(null, '', window.location.pathname);
             }
 

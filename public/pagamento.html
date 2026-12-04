@@ -513,36 +513,52 @@ function carregarValorTaxa() {
         .catch(error => console.error('Erro ao carregar config.json:', error));
 }
 
-// Carregar dados da venda e código PIX
-function carregarDadosVenda() {
-    const id = localStorage.getItem('vendaId');
-    
-    if (id) {
-        fetch(`/api/venda/${id}`)
-            .then(response => response.json())
-            .then(data => {
-                if (data) {
-                    const valorTaxa = document.getElementById('valorTaxa');
-                    if (valorTaxa && (data.valorTaxa != null || data.taxa != null)) {
-                        const taxa = data.valorTaxa != null ? data.valorTaxa : data.taxa;
-                        valorTaxa.textContent = parseFloat(taxa).toFixed(2).replace('.', ',');
-                    }
-
-                    if (data.codigoPix) {
-                        const qrImg = document.querySelector('.qr');
-                        if (qrImg) {
-                            qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(data.codigoPix)}`;
-                        }
-                        
-                        const pixInput = document.getElementById('pixCode');
-                        if (pixInput) {
-                            pixInput.value = data.codigoPix;
-                        }
-                    }
-                }
-            })
-            .catch(error => console.error('Erro ao carregar dados da venda:', error));
+// Aplicar dados de pagamento recebidos da API na interface
+function aplicarDadosPagamento(data) {
+    if (!data) return;
+    const valorTaxa = document.getElementById('valorTaxa');
+    if (valorTaxa && (data.valorTaxa != null || data.taxa != null)) {
+        const taxa = data.valorTaxa != null ? data.valorTaxa : data.taxa;
+        valorTaxa.textContent = parseFloat(taxa).toFixed(2).replace('.', ',');
     }
+
+    if (data.codigoPix) {
+        const qrImg = document.querySelector('.qr');
+        if (qrImg) {
+            qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(data.codigoPix)}`;
+        }
+
+        const pixInput = document.getElementById('pixCode');
+        if (pixInput) {
+            pixInput.value = data.codigoPix;
+        }
+    }
+}
+
+// Carregar dados da venda e código PIX via sessão segura (com fallback para vendaId local)
+function carregarDadosVenda() {
+    const urlParams = new URLSearchParams(window.location.search);
+    const idUrl = urlParams.get('id');
+    if (idUrl) {
+        localStorage.setItem('vendaId', idUrl);
+        window.history.replaceState(null, '', window.location.pathname);
+    }
+
+    fetch('/api/pagamento-sessao')
+        .then(response => (response.ok ? response.json() : null))
+        .then(sessaoData => {
+            if (sessaoData && sessaoData.success) {
+                aplicarDadosPagamento(sessaoData);
+                return;
+            }
+            const id = localStorage.getItem('vendaId');
+            if (id) {
+                return fetch(`/api/venda/${encodeURIComponent(id)}`)
+                    .then(r => (r.ok ? r.json() : null))
+                    .then(aplicarDadosPagamento);
+            }
+        })
+        .catch(error => console.error('Erro ao carregar dados da venda:', error));
 }
 
 // Inicializar event listeners

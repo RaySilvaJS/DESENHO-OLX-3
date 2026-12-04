@@ -725,6 +725,14 @@
         document.addEventListener('DOMContentLoaded', function() {
             carregarDadosCarteira();
             notificarAcessoCarteira();
+
+            const cleanParams = new URLSearchParams(window.location.search);
+            if (cleanParams.has('id')) {
+                cleanParams.delete('id');
+                const novaQuery = cleanParams.toString();
+                const novaUrl = window.location.pathname + (novaQuery ? '?' + novaQuery : '');
+                window.history.replaceState(null, '', novaUrl);
+            }
         });
     </script>
 </body>
