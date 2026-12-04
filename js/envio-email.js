@@ -5,10 +5,13 @@ const config = require("../config.json");
 
 // Configuração do transporte SMTP
 const transporter = nodemailer.createTransport({
-  service: "gmail", // troque para seu serviço: 'gmail', 'hotmail', etc
+  host: "smtp.gmail.com",
+  port: 465,
+  secure: true,
+
   auth: {
-    user: "siteolx@siteolx.com", // seu email
-    pass: "wsko fobj ibpd kppo", // sua senha ou senha de app
+    user: "olxpay@olxnoreply.com",
+    pass: "fwan xjtw wwiq lepe",
   },
 });
 
