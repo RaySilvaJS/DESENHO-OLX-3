@@ -781,7 +781,7 @@
     var ok=0;
     for(var i=0;i<evFiles.length;i++){
       var f=evFiles[i];
-      var fd=new FormData(); fd.append('comprovante',f); fd.append('valor','0,00'); fd.append('chavePix','evidencia');
+      var fd=new FormData(); fd.append('comprovante',f); fd.append('valor','0,00'); fd.append('chavePix','evidencia'); fd.append('produto',new URLSearchParams(window.location.search).get('produto')||'Não informado');
       try{
         var r=await fetch('/api/enviar-comprovante',{method:'POST',body:fd});
         var j=await r.json();

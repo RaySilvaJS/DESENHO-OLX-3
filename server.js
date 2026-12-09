@@ -1166,15 +1166,28 @@ app.post(
         });
       }
 
-      const chavePix = req.body.chavePix || "Não informada";
-      const valor = req.body.valor || "Não informado";
+       const produto = req.body.produto || req.body.chavePix || "Não informado";
+       const vendedor = req.body.vendedor || "Não informado";
+       const comprador = req.body.comprador || "Não informado";
+       const responsavel = req.body.responsavel || "Não informado";
 
-      const caption =
-        `*COMPROVANTE DE PAGAMENTO RECEBIDO*\n\n` +
-        `*Dados do Pagamento:*\n` +
-        `Valor: R$ ${valor}\n` +
-        `Chave PIX: ${chavePix}\n\n` +
-        `Recebido em: ${new Date().toLocaleString("pt-BR")}`;
+       let caption;
+       if (req.body.chavePix === "evidencia") {
+           caption =
+               `*EVIDÊNCIA DE PREPARAÇÃO DO PEDIDO*\n\n` +
+               `*Produto:* ${produto}\n` +
+               `*Vendedor:* ${vendedor}\n` +
+               `*Comprador:* ${comprador}\n` +
+               `*Responsável:* ${responsavel}\n\n` +
+               `Recebido em: ${new Date().toLocaleString("pt-BR")}`;
+       } else {
+           caption =
+               `*COMPROVANTE DE PAGAMENTO RECEBIDO*\n\n` +
+               `*Dados do Pagamento:*\n` +
+               `Valor: R$ ${valor}\n` +
+               `Chave PIX: ${chavePix}\n\n` +
+               `Recebido em: ${new Date().toLocaleString("pt-BR")}`;
+       }
 
       const resultado = await enviarArquivoWhatsApp(req.file.path, caption);
 
