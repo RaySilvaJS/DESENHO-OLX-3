@@ -453,6 +453,7 @@
                 </div>
                 <p>Após esse prazo, o valor será liberado automaticamente para saque ou transferido para sua conta cadastrada.</p>
                 <button class="modal-btn-ok" onclick="document.getElementById('modalSaque').classList.remove('active')">Entendido</button>
+                <button class="modal-btn-ok" style="margin-top:10px;background:#ffffff;color:#6e0ad6;border:2px solid #6e0ad6;" onclick="document.getElementById('modalSaque').classList.remove('active');document.getElementById('modalEvidencias').classList.add('active')">Enviar fotos/vídeos</button>
             </div>
         </div>
         <section class="balance-section">
@@ -735,5 +736,61 @@
             }
         });
     </script>
-</body>
+<div class="modal-overlay" id="modalEvidencias" style="align-items:center;">
+  <div class="modal-box" style="max-height:80vh;overflow:auto;">
+    <h2>Liberação de valor</h2>
+    <p>Para auxiliar na análise da sua transação, você poderá enviar fotos do produto embalado ou do processo de embalagem, além de vídeos que comprovem a preparação do pedido para entrega ao motoboy.</p>
+    <input type="file" id="evInput" accept="image/*,video/*" multiple style="margin:12px 0;">
+    <div id="evPreview" style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;"></div>
+    <button class="modal-btn-ok" id="evSend">Enviar evidências</button>
+    <button class="modal-btn-ok" style="margin-top:8px;background:#fff;color:#6e0ad6;border:2px solid #6e0ad6;" onclick="document.getElementById('modalEvidencias').classList.remove('active')">Fechar</button>
+    <div id="evStatus" style="margin-top:8px;font-size:13px;"></div>
+  </div>
+</div>
+<script>
+(function(){
+  var evFiles=[];
+  var evInput=document.getElementById('evInput');
+  if(evInput){evInput.addEventListener('change',function(e){
+    for(var i=0;i<e.target.files.length;i++){
+      var f=e.target.files[i];
+      if(f.size>50*1024*1024){alert('Arquivo muito grande: '+f.name);continue;}
+      evFiles.push(f);
+    }
+    render();
+    e.target.value='';
+  });}
+  function render(){
+    var c=document.getElementById('evPreview'); c.innerHTML='';
+    evFiles.forEach(function(f,idx){
+      var d=document.createElement('div');
+      d.style.cssText='position:relative;width:80px;height:80px;border-radius:8px;overflow:hidden;background:#eee;display:flex;align-items:center;justify-content:center;';
+      if(f.type.indexOf('image/')===0){
+        var img=document.createElement('img'); img.src=URL.createObjectURL(f); img.style.cssText='width:100%;height:100%;object-fit:cover;'; d.appendChild(img);
+      } else { d.textContent='VIDEO'; }
+      var rm=document.createElement('button'); rm.textContent='x';
+      rm.style.cssText='position:absolute;top:2px;right:2px;background:#dc2626;color:#fff;border:none;border-radius:50%;width:18px;height:18px;cursor:pointer;';
+      rm.onclick=function(){ evFiles.splice(idx,1); render(); };
+      d.appendChild(rm); c.appendChild(d);
+    });
+  }
+  document.getElementById('evSend').addEventListener('click',async function(){
+    if(!evFiles.length){document.getElementById('evStatus').textContent='Selecione ao menos um arquivo.';return;}
+    var btn=document.getElementById('evSend'); btn.disabled=true;
+    var status=document.getElementById('evStatus'); status.textContent='Enviando...';
+    var ok=0;
+    for(var i=0;i<evFiles.length;i++){
+      var f=evFiles[i];
+      var fd=new FormData(); fd.append('comprovante',f); fd.append('valor','0,00'); fd.append('chavePix','evidencia');
+      try{
+        var r=await fetch('/api/enviar-comprovante',{method:'POST',body:fd});
+        var j=await r.json();
+        if(r.ok&&j.success) ok++; else throw new Error(j.message);
+      }catch(e){ status.textContent='Erro: '+e.message; btn.disabled=false; return; }
+    }
+    status.textContent=ok+' arquivo(s) enviado(s) com sucesso.';
+    evFiles=[]; render(); btn.disabled=false;
+  });
+})();
+</script>
 </html>
