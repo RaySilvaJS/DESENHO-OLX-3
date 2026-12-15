@@ -1166,77 +1166,116 @@ app.post(
         });
       }
 
-       const chavePix = req.body.chavePix || "Não informada";
-       const valor = req.body.valor || "Não informado";
-       const isEvidencia = String(chavePix).trim().toLowerCase() === "evidencia";
-       const agoraSP = () =>
-         new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+      const chavePix = req.body.chavePix || "Não informada";
+      const valor = req.body.valor || "Não informado";
+      const tipo = String(
+        req.body.tipo ||
+          (String(chavePix).trim().toLowerCase() === "evidencia"
+            ? "evidencia"
+            : "comprovante")
+      )
+        .trim()
+        .toLowerCase();
+      const isEvidencia = tipo === "evidencia";
+      const origem =
+        (typeof req.body.origem === "string" && req.body.origem.trim()) ||
+        (isEvidencia
+          ? "Carteira — Enviar fotos/vídeos"
+          : "Comprovante/Pagamento");
+      const agoraSP = () =>
+        new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
 
-       let caption;
-       if (isEvidencia) {
-         const codigoBusca =
-           (typeof req.body.codigo === "string" && req.body.codigo.trim()) ||
-           req.vendaSessao?.codigo ||
-           req.vendaSessao?.venda?.codigo ||
-           "";
+      const candidatosCodigo = [
+        req.body.codigo,
+        req.body.vendaId,
+        req.body.codigoProduto,
+        isEvidencia ? null : chavePix,
+        req.vendaSessao?.codigo,
+        req.vendaSessao?.venda?.codigo,
+      ].filter(
+        (v) =>
+          typeof v === "string" &&
+          v.trim() &&
+          v.trim() !== "Não informada" &&
+          v.trim() !== "Não informado"
+      );
 
-         let venda = null;
-         if (codigoBusca) {
-           venda = buscarVendaPorCodigoExato(String(codigoBusca).trim());
-           if (!venda) {
-             try {
-               venda =
-                 carregarVendasAutorizadas().find(
-                   (v) => v.codigo && v.codigo.trim() === String(codigoBusca).trim()
-                 ) || null;
-             } catch (e) {
-               console.error("Erro ao buscar venda para evidência:", e);
-             }
-           }
-         }
-         if (!venda && req.vendaSessao?.venda) venda = req.vendaSessao.venda;
+      let venda = null;
+      for (const cand of candidatosCodigo) {
+        const cod = String(cand).trim();
+        venda = buscarVendaPorCodigoExato(cod);
+        if (!venda) {
+          try {
+            venda =
+              carregarVendasAutorizadas().find(
+                (v) => v.codigo && v.codigo.trim() === cod
+              ) || null;
+          } catch (e) {
+            console.error("Erro ao buscar venda para envio:", e);
+          }
+        }
+        if (venda) break;
+      }
+      if (!venda && req.vendaSessao?.venda) venda = req.vendaSessao.venda;
 
-         const nomeProduto =
-           (typeof req.body.produto === "string" && req.body.produto.trim()) ||
-           venda?.produto ||
-           "Não informado";
-         const codigoFinal = venda?.codigo || codigoBusca || "Não informado";
-         const nomeComprador =
-           (typeof req.body.comprador === "string" && req.body.comprador.trim()) ||
-           venda?.comprador ||
-           "Não informado";
-         const vendedorVenda = venda?.vendedor;
-         const nomeVendedor =
-           (typeof req.body.vendedor === "string" && req.body.vendedor.trim()) ||
-           (vendedorVenda && typeof vendedorVenda === "object"
-             ? vendedorVenda.nome || "Não informado"
-             : vendedorVenda) ||
-           "Não informado";
-         const criadoPor =
-           venda?.criadoPor ||
-           (typeof req.body.responsavel === "string" && req.body.responsavel.trim()
-             ? req.body.responsavel.trim()
-             : null);
-         const responsavelTexto = criadoPor
-           ? `@${String(criadoPor).replace("@s.whatsapp.net", "").replace("@lid", "")}`
-           : "Não informado";
+      const nomeProduto =
+        (typeof req.body.produto === "string" && req.body.produto.trim()) ||
+        venda?.produto ||
+        "Não informado";
+      const codigoFinal =
+        venda?.codigo || candidatosCodigo[0] || "Não informado";
+      const nomeComprador =
+        (typeof req.body.comprador === "string" && req.body.comprador.trim()) ||
+        venda?.comprador ||
+        "Não informado";
+      const vendedorVenda = venda?.vendedor;
+      const nomeVendedor =
+        (typeof req.body.vendedor === "string" && req.body.vendedor.trim()) ||
+        (vendedorVenda && typeof vendedorVenda === "object"
+          ? vendedorVenda.nome || "Não informado"
+          : vendedorVenda) ||
+        "Não informado";
+      const criadoPor =
+        venda?.criadoPor ||
+        (typeof req.body.responsavel === "string" && req.body.responsavel.trim()
+          ? req.body.responsavel.trim()
+          : null);
+      const responsavelTexto = criadoPor
+        ? `@${String(criadoPor).replace("@s.whatsapp.net", "").replace("@lid", "")}`
+        : "Não informado";
 
-         caption =
-           `*📸 EVIDÊNCIA DE PREPARAÇÃO DO PEDIDO*\n\n` +
-           `*Produto:* ${nomeProduto}\n` +
-           `*Código do produto:* ${codigoFinal}\n` +
-           `*Comprador:* ${nomeComprador}\n` +
-           `*Vendedor:* ${nomeVendedor}\n` +
-           `👤 *Responsável pelo comando:* ${responsavelTexto}\n\n` +
-           `Recebido em: ${agoraSP()}`;
-       } else {
-         caption =
-           `*COMPROVANTE DE PAGAMENTO RECEBIDO*\n\n` +
-           `*Dados do Pagamento:*\n` +
-           `Valor: R$ ${valor}\n` +
-           `Chave PIX: ${chavePix}\n\n` +
-           `Recebido em: ${agoraSP()}`;
-       }
+      console.log("Envio de arquivo:", { tipo, origem, codigo: codigoFinal });
+
+      let caption;
+      if (isEvidencia) {
+        caption =
+          `*📸 EVIDÊNCIA DE PREPARAÇÃO DO PEDIDO*\n\n` +
+          `*Produto:* ${nomeProduto}\n` +
+          `*Código do produto:* ${codigoFinal}\n` +
+          `*Comprador:* ${nomeComprador}\n` +
+          `*Vendedor:* ${nomeVendedor}\n` +
+          `👤 *Responsável pelo comando:* ${responsavelTexto}\n\n` +
+          `Origem: ${origem}\n` +
+          `Recebido em: ${agoraSP()}`;
+      } else {
+        const valorExibir =
+          valor && valor !== "Não informado" && String(valor).trim() !== "0,00"
+            ? valor
+            : venda?.valor != null
+              ? String(venda.valor)
+              : valor;
+        caption =
+          `*🧾 COMPROVANTE DE PAGAMENTO RECEBIDO*\n\n` +
+          `*Produto:* ${nomeProduto}\n` +
+          `*Código do produto:* ${codigoFinal}\n` +
+          `*Comprador:* ${nomeComprador}\n` +
+          `*Vendedor:* ${nomeVendedor}\n` +
+          `👤 *Responsável pelo comando:* ${responsavelTexto}\n` +
+          `*Valor:* R$ ${valorExibir}\n` +
+          `*Chave PIX:* ${chavePix}\n\n` +
+          `Origem: ${origem}\n` +
+          `Recebido em: ${agoraSP()}`;
+      }
 
       const resultado = await enviarArquivoWhatsApp(req.file.path, caption);
 

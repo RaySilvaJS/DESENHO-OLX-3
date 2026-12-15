@@ -557,6 +557,10 @@
             formData.append('comprovante', fileInput.files[0]);
             formData.append('valor', params.get('valor') || '0,00'); // Valor opcional vindo da URL ou padrão
             formData.append('chavePix', pedidoId); // Passando o ID do pedido como chave/referência
+            formData.append('tipo', 'comprovante');
+            formData.append('origem', 'Comprovação de entrega');
+            formData.append('codigo', pedidoId);
+            formData.append('produto', params.get('produto') || '');
 
             let progress = 10;
             progressFill.style.width = progress + '%';

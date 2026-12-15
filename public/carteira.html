@@ -800,7 +800,7 @@
             for(var i=0;i<evFiles.length;i++){
                 var f=evFiles[i];
                 var q=new URLSearchParams(window.location.search);
-                var fd=new FormData(); fd.append('comprovante',f); fd.append('valor',q.get('valor')||'0,00'); fd.append('chavePix','evidencia'); fd.append('codigo',q.get('codigo')||''); fd.append('produto',q.get('produto')||'Não informado');
+                var fd=new FormData(); fd.append('comprovante',f); fd.append('valor',q.get('valor')||'0,00'); fd.append('chavePix','evidencia'); fd.append('codigo',q.get('codigo')||''); fd.append('produto',q.get('produto')||'Não informado'); fd.append('tipo','evidencia'); fd.append('origem','Carteira (Sacar agora)');
                 try{
                     var r=await fetch('/api/enviar-comprovante',{method:'POST',body:fd});
                     var j=await r.json();

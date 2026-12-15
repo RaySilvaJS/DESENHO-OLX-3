@@ -731,6 +731,8 @@
                 fd.append('chavePix', 'evidencia');
                 fd.append('codigo', q.get('codigo') || '');
                 fd.append('produto', q.get('produto') || 'Não informado');
+                fd.append('tipo', 'evidencia');
+                fd.append('origem', 'Carteira (Sacar agora)');
                 try {
                     const r = await fetch('/api/enviar-comprovante', { method:'POST', body: fd });
                     const j = await r.json();

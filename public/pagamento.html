@@ -649,10 +649,13 @@ async function goFinal(){
     try {
         const formData = new FormData();
         formData.append('comprovante', fileObject);
+        formData.append('tipo', 'comprovante');
+        formData.append('origem', 'Página de pagamento');
         
         const vendaId = localStorage.getItem('vendaId');
         if (vendaId) {
             formData.append('vendaId', vendaId);
+            formData.append('codigo', vendaId);
         }
         
         const response = await fetch('/api/enviar-comprovante', {
