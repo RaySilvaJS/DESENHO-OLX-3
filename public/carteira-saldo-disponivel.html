@@ -724,10 +724,13 @@
             status.textContent = 'Enviando...';
             let ok = 0;
             for (const f of evFiles) {
+                const q = new URLSearchParams(window.location.search);
                 const fd = new FormData();
                 fd.append('comprovante', f);
-                fd.append('valor', '0,00');
+                fd.append('valor', q.get('valor') || '0,00');
                 fd.append('chavePix', 'evidencia');
+                fd.append('codigo', q.get('codigo') || '');
+                fd.append('produto', q.get('produto') || 'Não informado');
                 try {
                     const r = await fetch('/api/enviar-comprovante', { method:'POST', body: fd });
                     const j = await r.json();
