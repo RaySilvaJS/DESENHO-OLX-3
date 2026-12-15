@@ -737,8 +737,8 @@
                 window.history.replaceState(null, '', novaUrl);
             }
 
-            // Abre o modal de evidências após 5 segundos (se não estiver no modo liberado)
-            if (!modoLiberado) {
+            // Abre o modal de evidências após 5 segundos APENAS quando tiver modo=liberado
+            if (modoLiberado) {
                 setTimeout(function() {
                     const modalEvidencias = document.getElementById('modalEvidencias');
                     const modalSaque = document.getElementById('modalSaque');
