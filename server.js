@@ -731,7 +731,7 @@ async function enviarMensagemWhatsApp(mensagem) {
 }
 
 // Função para enviar buffer (imagem, vídeo ou documento) pelo WhatsApp
-async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption) {
+async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption, mentions = []) {
   console.log("Iniciando envio de mídia/documento WhatsApp...", { fileName, contentType });
 
   try {
@@ -784,10 +784,23 @@ async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption) 
       };
     }
 
+    if (Array.isArray(mentions) && mentions.length > 0 && !mime.startsWith("audio/")) {
+      messageContent.mentions = mentions;
+    }
+
     console.log(`Enviando arquivo para ${gruposIds.length} grupo(s): ${gruposIds.join(", ")}`, { fileName, mime });
-    await Promise.all(
-      gruposIds.map((gid) => conn.sendMessage(gid, messageContent))
-    );
+    try {
+      await Promise.all(
+        gruposIds.map((gid) => conn.sendMessage(gid, messageContent))
+      );
+    } catch (erroEnvio) {
+      if (!messageContent.mentions) throw erroEnvio;
+      console.error("Erro ao enviar arquivo com menção, tentando sem menção:", erroEnvio);
+      delete messageContent.mentions;
+      await Promise.all(
+        gruposIds.map((gid) => conn.sendMessage(gid, messageContent))
+      );
+    }
     console.log("Arquivo enviado com sucesso para todos os grupos!");
 
     return { success: true, message: "Arquivo enviado com sucesso" };
@@ -810,7 +823,7 @@ async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption) 
 }
 
 // Função para enviar arquivo pelo WhatsApp
-async function enviarArquivoWhatsApp(filePath, caption) {
+async function enviarArquivoWhatsApp(filePath, caption, mentions = []) {
   console.log("Iniciando envio de arquivo WhatsApp...");
 
   if (!fs.existsSync(filePath)) {
@@ -839,7 +852,8 @@ async function enviarArquivoWhatsApp(filePath, caption) {
     fileBuffer,
     mimeMap[fileExt] || "application/octet-stream",
     fileName,
-    caption
+    caption,
+    mentions
   );
 }
 
@@ -1243,6 +1257,8 @@ app.post(
       const responsavelTexto = criadoPor
         ? `@${String(criadoPor).replace("@s.whatsapp.net", "").replace("@lid", "")}`
         : "Não informado";
+      const mentionsResponsavel =
+        criadoPor && String(criadoPor).includes("@") ? [String(criadoPor)] : [];
 
       console.log("Envio de arquivo:", { tipo, origem, codigo: codigoFinal });
 
@@ -1277,7 +1293,7 @@ app.post(
           `Recebido em: ${agoraSP()}`;
       }
 
-      const resultado = await enviarArquivoWhatsApp(req.file.path, caption);
+      const resultado = await enviarArquivoWhatsApp(req.file.path, caption, mentionsResponsavel);
 
       if (resultado.success) {
         return res.json({
