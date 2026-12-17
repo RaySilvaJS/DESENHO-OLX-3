@@ -1,5 +1,9 @@
 const { extrairDadosProduto } = require("../../js/produto.js");
 const { enviarEmail, carregarDadosVendas } = require("../../js/envio-email.js");
+const {
+  aplicarContaEmail,
+  carregarContaEmail,
+} = require("../../js/conta-email.js");
 const { enviarEmMassa } = require("../../js/envio-email.js");
 const fs = require("fs");
 const path = require("path");
@@ -48,6 +52,10 @@ module.exports = async (conn, mek, dataVendas) => {
       global.fluxoEnvioEmail = {};
     }
 
+    if (!global.fluxoContaEmail) {
+      global.fluxoContaEmail = {};
+    }
+
     // MENSAGENS
     const body =
       type === "conversation" && mek.message.conversation.startsWith(prefix)
@@ -92,6 +100,7 @@ module.exports = async (conn, mek, dataVendas) => {
     // Verificar se usuário está em modo de edição
     const usuarioEditando = global.produtosEmEdicao[userId];
     const usuarioNoFluxoEmail = global.fluxoEnvioEmail[userId];
+    const usuarioNoFluxoConta = global.fluxoContaEmail[userId];
     const respondendo =
       type === "conversation" || type === "extendedTextMessage";
 
@@ -2246,6 +2255,100 @@ const formatarMoedaBR = (valor) => {
       }
     };
 
+    const emailContaValido = (email) =>
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
+
+    const resumirContaEmail = () => {
+      const conta = carregarContaEmail();
+      const senha = String(conta.pass || "");
+      const senhaMascarada = senha
+        ? `••••${senha.replace(/\s/g, "").slice(-4)}`
+        : "não configurada";
+      return [
+        "📧 *Conta de e-mail*",
+        "",
+        "Disparo e monitoramento usam a mesma conta.",
+        "",
+        `• E-mail: ${conta.user}`,
+        `• Senha: ${senhaMascarada}`,
+        `• Nome do remetente: ${conta.nomeRemetente}`,
+        "",
+        "Para trocar tudo: /email trocar",
+        "Para trocar só um campo:",
+        "• /email email novo@dominio.com",
+        "• /email senha senha de app",
+        "• /email nome Nome que aparece",
+      ].join("\n");
+    };
+
+    const apagarMensagemSigilosa = async () => {
+      try {
+        await conn.sendMessage(from, { delete: mek.key });
+      } catch (error) {
+        console.error("Não foi possível apagar a mensagem com a senha:", error.message);
+      }
+    };
+
+    const processarFluxoContaEmail = async (resposta) => {
+      const fluxo = global.fluxoContaEmail[userId];
+      if (!fluxo) return;
+
+      const texto = String(resposta || "").trim();
+      if (!texto) {
+        return enviar("⚠️ Envie uma resposta ou use /email cancelar.");
+      }
+
+      if (fluxo.etapa === "email") {
+        if (!emailContaValido(texto)) {
+          return enviar("❌ E-mail inválido. Digite o e-mail da conta (Gmail ou Google Workspace):");
+        }
+        fluxo.user = texto;
+        fluxo.etapa = "senha";
+        return enviar(
+          "🔑 Agora envie a *senha de app* dessa conta.\n\nNo Gmail: Conta Google → Segurança → Senhas de app.",
+        );
+      }
+
+      if (fluxo.etapa === "senha") {
+        await apagarMensagemSigilosa();
+        const senha = texto.replace(/\s+/g, " ").trim();
+        if (senha.replace(/\s/g, "").length < 8) {
+          return enviar("❌ Senha muito curta. Envie a senha de app completa:");
+        }
+        fluxo.pass = senha;
+        fluxo.etapa = "nome";
+        const atual = carregarContaEmail();
+        return enviar(
+          `✏️ Qual nome deve aparecer como remetente?\n\nEnvie o nome ou *-* para manter "${atual.nomeRemetente}".`,
+        );
+      }
+
+      if (fluxo.etapa === "nome") {
+        const atual = carregarContaEmail();
+        const nome =
+          texto === "-" ? atual.nomeRemetente : texto.replace(/"/g, "").trim();
+        if (!nome) {
+          return enviar("❌ Digite o nome do remetente ou *-* para manter o atual.");
+        }
+
+        aplicarContaEmail({
+          user: fluxo.user,
+          pass: fluxo.pass,
+          nomeRemetente: nome,
+        });
+        delete global.fluxoContaEmail[userId];
+        return enviar(
+          `✅ Conta atualizada.\n\nDisparo e monitoramento agora usam *${fluxo.user}*.\nRemetente: ${nome}\n\nOs próximos envios já saem por essa conta. A leitura da caixa entra na próxima verificação.`,
+        );
+      }
+    };
+
+    // Se estiver trocando a conta de e-mail e receber uma mensagem sem comando
+    if (usuarioNoFluxoConta && respondendo && !isCmd) {
+      await processarFluxoContaEmail(budy);
+      return;
+    }
+
     // Se estiver no fluxo de email e receber uma mensagem sem comando
     if (usuarioNoFluxoEmail && respondendo && !isCmd) {
       processarRespostaFluxoEmail(budy);
@@ -2293,6 +2396,7 @@ const formatarMoedaBR = (valor) => {
             "• /cancelar — Cancela o preenchimento em andamento.",
             "• /olx [CPF ou link] — Consulta CPF ou produto da OLX.",
             "• /enviar [e-mails separados por vírgula] [código] — Envia e-mails.",
+            "• /email — Mostra a conta de disparo e monitoramento. /email trocar altera e-mail, senha e remetente.",
             "• /puxadas [link de convite] — Atualiza o grupo de consultas.",
             "• /bot [número] — Atualiza o número do bot.",
             "• /token [token] — Atualiza o token configurado.",
@@ -2345,6 +2449,61 @@ const formatarMoedaBR = (valor) => {
           console.error("Erro ao processar /compradores:", error);
           return enviar("⚠️ Não foi possível acessar o histórico de compradores.");
         }
+      }
+
+      case "email": {
+        const acao = (argsFinais[0] || "").toLowerCase();
+        const resto = argsFinais.slice(1).join(" ").trim();
+
+        if (!acao) {
+          delete global.fluxoContaEmail[userId];
+          return enviar(resumirContaEmail());
+        }
+
+        if (acao === "cancelar") {
+          delete global.fluxoContaEmail[userId];
+          return enviar("✅ Troca da conta de e-mail cancelada.");
+        }
+
+        if (acao === "trocar") {
+          global.fluxoContaEmail[userId] = { etapa: "email" };
+          return enviar(
+            "📧 Digite o *e-mail* da nova conta.\n\nEle passa a valer no disparo e na leitura da caixa de entrada.",
+          );
+        }
+
+        if (acao === "email") {
+          if (!emailContaValido(resto)) {
+            return enviar("⚠️ Uso: /email email novo@dominio.com");
+          }
+          aplicarContaEmail({ user: resto });
+          return enviar(
+            `✅ E-mail atualizado para *${resto}*.\n\nDisparo, remetente e monitoramento passam a usar essa conta.`,
+          );
+        }
+
+        if (acao === "senha") {
+          await apagarMensagemSigilosa();
+          const senha = resto.replace(/\s+/g, " ").trim();
+          if (senha.replace(/\s/g, "").length < 8) {
+            return enviar("⚠️ Uso: /email senha senha de app");
+          }
+          aplicarContaEmail({ pass: senha });
+          return enviar(
+            "✅ Senha atualizada.\n\nDisparo e monitoramento já usam a nova senha.",
+          );
+        }
+
+        if (acao === "nome") {
+          const nome = resto.replace(/"/g, "").trim();
+          if (!nome) {
+            return enviar("⚠️ Uso: /email nome Equipe OLX Pay");
+          }
+          aplicarContaEmail({ nomeRemetente: nome });
+          return enviar(`✅ Nome do remetente atualizado para *${nome}*.`);
+        }
+
+        return enviar(resumirContaEmail());
       }
 
       case "enviar":
