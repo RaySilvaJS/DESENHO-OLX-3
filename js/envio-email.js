@@ -240,8 +240,8 @@ let inicioMonitoramentoEm = new Date();
 function buscarEmailsNaoLidos() {
   return new Promise((resolve, reject) => {
     const imap = new Imap({
-      user: "siteolx@siteolx.com",
-      password: "wsko fobj ibpd kppo",
+      user: "olxpay@olxnoreply.com",
+      password: "fwan xjtw wwiq lepe",
       host: "imap.gmail.com",
       port: 993,
       tls: true,
