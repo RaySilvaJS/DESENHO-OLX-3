@@ -1101,7 +1101,7 @@ app.get("/api/carteira-dados", (req, res) => {
   const historico = venda.produto
     ? [
         {
-          titulo: `Aguardando liberação do pagamento da ${venda.produto}`,
+          titulo: `Pagamento confirmado da ${venda.produto}`,
           data: new Date().toLocaleDateString("pt-BR"),
           valor: valorFormatado,
         },
