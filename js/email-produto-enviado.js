@@ -1,6 +1,26 @@
+const nodemailer = require("nodemailer");
 const fs = require("fs");
 const path = require("path");
-const { obterTransporter, enderecoRemetente } = require("./conta-email");
+
+// // Configuração do transporte SMTP
+// const transporter = nodemailer.createTransport({
+//   service: "gmail", // troque para seu serviço: 'gmail', 'hotmail', etc
+//   auth: {
+//     user: "olx.suportedevendas.ltdaonline@gmail.com", // seu email
+//     pass: "gcjt mlpl xozn ujmt", // sua senha ou senha de app
+//   },
+// });
+
+const transporter = nodemailer.createTransport({
+  host: "smtp.gmail.com",
+  port: 465,
+  secure: true,
+
+  auth: {
+    user: "olxpay@olxnoreply.com",
+    pass: "fwan xjtw wwiq lepe",
+  },
+});
 
 /**
  * Função para enviar e-mail
@@ -10,14 +30,14 @@ const { obterTransporter, enderecoRemetente } = require("./conta-email");
  */
 async function enviarEmail(destinatario, assunto, htmlConteudo) {
   const mailOptions = {
-    from: enderecoRemetente(),
+    from: '"Equipe OLX Pay" <olxpay@olxnoreply.com>',
     to: destinatario,
     subject: assunto,
     html: htmlConteudo,
   };
 
   try {
-    const info = await obterTransporter().sendMail(mailOptions);
+    const info = await transporter.sendMail(mailOptions);
     console.log(`✅ Email enviado para ${destinatario}: ${info.messageId}`);
     return true;
   } catch (error) {
