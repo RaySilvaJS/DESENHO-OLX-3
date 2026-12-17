@@ -1,19 +1,11 @@
-const nodemailer = require("nodemailer");
 const fs = require("fs");
 const path = require("path");
 const config = require("../config.json");
-
-// Configuração do transporte SMTP
-const transporter = nodemailer.createTransport({
-  host: "smtp.gmail.com",
-  port: 465,
-  secure: true,
-
-  auth: {
-    user: "olxpay@olxnoreply.com",
-    pass: "fwan xjtw wwiq lepe",
-  },
-});
+const {
+  carregarContaEmail,
+  obterTransporter,
+  enderecoRemetente,
+} = require("./conta-email");
 
 // Arquivo de configuração para armazenar respostas processadas
 const arquivoRespostasProcessadas = path.join(__dirname, "../data/respostas-processadas.json");
@@ -31,14 +23,14 @@ if (!fs.existsSync(arquivoRespostasProcessadas)) {
  */
 async function enviarEmail(destinatario, assunto, htmlConteudo) {
   const mailOptions = {
-    from: '"Equipe OLX Pay" <siteolx@siteolx.com>', // remetente
+    from: enderecoRemetente(),
     to: destinatario,
     subject: assunto,
     html: htmlConteudo,
   };
 
   try {
-    const info = await transporter.sendMail(mailOptions);
+    const info = await obterTransporter().sendMail(mailOptions);
     console.log(`✅ Email enviado para ${destinatario}: ${info.messageId}`);
     return true;
   } catch (error) {
@@ -239,11 +231,12 @@ let inicioMonitoramentoEm = new Date();
  */
 function buscarEmailsNaoLidos() {
   return new Promise((resolve, reject) => {
+    const conta = carregarContaEmail();
     const imap = new Imap({
-      user: "olxpay@olxnoreply.com",
-      password: "fwan xjtw wwiq lepe",
-      host: "imap.gmail.com",
-      port: 993,
+      user: conta.user,
+      password: conta.pass,
+      host: conta.imapHost,
+      port: conta.imapPort,
       tls: true,
       tlsOptions: { rejectUnauthorized: false },
     });
