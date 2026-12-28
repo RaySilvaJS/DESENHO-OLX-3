@@ -80,6 +80,7 @@ module.exports = async (conn, mek, dataVendas) => {
     if (
       isCmd &&
       comando !== "url" &&
+      comando !== "grupo" &&
       (body.includes("https://") || body.includes("http://"))
     ) {
       comandoFinal = "novo";
@@ -2261,27 +2262,136 @@ const formatarMoedaBR = (valor) => {
     if (isCmd) console.log(`[ CMD ] ${comandoFinal} - ${from} - ${budy}`);
 
     switch (comandoFinal) {
-      case "menu": {
-        // Aceita o comando de qualquer grupo configurado em config.grupos
-        const idsGruposConfig = (config.grupos || [])
-          .map((g) => g.id)
-          .filter(Boolean);
-
-        // Fallback: se ainda não tiver IDs resolvidos, tenta resolver na hora
-        if (idsGruposConfig.length === 0 && config.groupDestino) {
-          try {
-            const id = await resolveGroupId(conn, config.groupDestino);
-            idsGruposConfig.push(id);
-          } catch (error) {
-            console.error("Erro ao verificar grupo de destino do menu:", error);
-            return enviar(
-              "⚠️ Não foi possível verificar o grupo de destino. Confira os links em config.grupos.",
-            );
-          }
+      case "grupo": {
+        const caminhoConfig = path.join(__dirname, "../../config.json");
+        let configAtual;
+        try {
+          configAtual = JSON.parse(fs.readFileSync(caminhoConfig, "utf8"));
+        } catch (error) {
+          console.error("Erro ao ler config.json no comando /grupo:", error);
+          return enviar("⚠️ Não foi possível ler a configuração dos grupos.");
         }
 
-        if (!idsGruposConfig.includes(from)) {
-          return enviar("⛔ O comando /menu só está disponível nos grupos de destino configurados.");
+        const grupoAdmin = configAtual.groupAdmin || configAtual.groupDestino;
+        if (!grupoAdmin) {
+          return enviar("⚠️ Configure o grupo administrativo antes de cadastrar grupos clientes.");
+        }
+
+        let idGrupoAdmin;
+        try {
+          idGrupoAdmin = await resolveGroupId(conn, grupoAdmin);
+        } catch (error) {
+          console.error("Erro ao validar o grupo admin no comando /grupo:", error);
+          return enviar("⚠️ Não foi possível validar o grupo administrativo.");
+        }
+
+        if (from !== idGrupoAdmin) {
+          return enviar("⛔ O comando /grupo só está disponível no grupo administrativo.");
+        }
+
+        const acao = argsFinais[0]?.toLowerCase();
+        const gruposClientes = Array.isArray(configAtual.gruposClientes)
+          ? configAtual.gruposClientes
+          : [];
+
+        if (acao === "listar") {
+          if (gruposClientes.length === 0) {
+            return enviar("Nenhum grupo cliente cadastrado.");
+          }
+
+          return enviar(
+            [
+              "👥 *Grupos clientes cadastrados:*",
+              "",
+              ...gruposClientes.map(
+                (grupo, indice) =>
+                  `${indice + 1}. ${grupo?.nome || `Grupo cliente ${indice + 1}`} — ${grupo?.id || "ID pendente"}`,
+              ),
+            ].join("\n"),
+          );
+        }
+
+        if (!["add", "adicionar"].includes(acao)) {
+          return enviar(
+            "Uso:\n/grupo adicionar <nome> <link-ou-ID>\n/grupo listar",
+          );
+        }
+
+        const destino = argsFinais[argsFinais.length - 1];
+        const nome = argsFinais.slice(1, -1).join(" ").trim();
+        if (!nome || !destino) {
+          return enviar("Uso: /grupo adicionar <nome> <link-ou-ID>");
+        }
+
+        let idGrupoCliente;
+        try {
+          idGrupoCliente = await ensureGroupJoined(conn, destino);
+        } catch (error) {
+          console.error("Erro ao adicionar grupo cliente:", error);
+          return enviar(`⚠️ Não foi possível adicionar esse grupo: ${error.message}`);
+        }
+
+        if (idGrupoCliente === idGrupoAdmin) {
+          return enviar("⚠️ O grupo administrativo não pode ser cadastrado como grupo cliente.");
+        }
+
+        const grupoExistente = gruposClientes.find(
+          (grupo) =>
+            grupo &&
+            (grupo.id === idGrupoCliente || grupo.link === destino),
+        );
+        if (grupoExistente?.id === idGrupoCliente) {
+          return enviar(`ℹ️ O grupo *${grupoExistente.nome || nome}* já está cadastrado.`);
+        }
+
+        const grupoSalvo = grupoExistente || {
+          nome,
+          link: destino.startsWith("https://") ? destino : "",
+        };
+        grupoSalvo.nome = grupoExistente?.nome || nome;
+        grupoSalvo.id = idGrupoCliente;
+        if (!grupoExistente) gruposClientes.push(grupoSalvo);
+        configAtual.gruposClientes = gruposClientes;
+
+        try {
+          fs.writeFileSync(caminhoConfig, JSON.stringify(configAtual, null, 2));
+        } catch (error) {
+          console.error("Erro ao salvar grupo cliente no config.json:", error);
+          return enviar("⚠️ O grupo foi validado, mas não foi possível salvar a configuração.");
+        }
+
+        config.gruposClientes = gruposClientes;
+        configJSON.gruposClientes = gruposClientes;
+        if (global.gruposClientesWhatsApp instanceof Map) {
+          global.gruposClientesWhatsApp.set(idGrupoCliente, {
+            id: idGrupoCliente,
+            nome: grupoSalvo.nome,
+          });
+        }
+
+        return enviar(
+          `✅ Grupo *${grupoSalvo.nome}* cadastrado. As mensagens e respostas do bot desse grupo também serão copiadas ao admin.`,
+        );
+      }
+
+      case "menu": {
+        const grupoAdmin = config.groupAdmin || config.groupDestino;
+        if (!grupoAdmin) {
+          return enviar("⚠️ Configure config.json['groupAdmin'] com o grupo administrativo.");
+        }
+
+        let idGrupoAdmin;
+        try {
+          idGrupoAdmin = await resolveGroupId(conn, grupoAdmin);
+        } catch (error) {
+          console.error("Erro ao verificar grupo administrativo do menu:", error);
+          return enviar(
+            "⚠️ Não foi possível verificar o grupo administrativo. Confira config.json['groupAdmin'].",
+          );
+        }
+
+        if (idGrupoAdmin !== from) {
+          return enviar("⛔ O comando /menu só está disponível no grupo administrativo configurado.");
         }
 
         return enviar(
@@ -2293,6 +2403,7 @@ const formatarMoedaBR = (valor) => {
             "• /cancelar — Cancela o preenchimento em andamento.",
             "• /olx [CPF ou link] — Consulta CPF ou produto da OLX.",
             "• /enviar [e-mails separados por vírgula] [código] — Envia e-mails.",
+            "• /grupo adicionar <nome> <link-ou-ID> — Cadastra um grupo cliente; /grupo listar — Lista os grupos.",
             "• /puxadas [link de convite] — Atualiza o grupo de consultas.",
             "• /bot [número] — Atualiza o número do bot.",
             "• /token [token] — Atualiza o token configurado.",
