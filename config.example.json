@@ -1,11 +1,14 @@
 {
-  "grupos": [
+  "groupAdmin": "https://chat.whatsapp.com/LINK_GRUPO_ADMIN",
+  "gruposClientes": [
     {
-      "link": "https://chat.whatsapp.com/LINK_DO_GRUPO_1",
+      "nome": "Cliente 1",
+      "link": "https://chat.whatsapp.com/LINK_GRUPO_CLIENTE_1",
       "id": ""
     },
     {
-      "link": "https://chat.whatsapp.com/LINK_DO_GRUPO_2",
+      "nome": "Cliente 2",
+      "link": "https://chat.whatsapp.com/LINK_GRUPO_CLIENTE_2",
       "id": ""
     }
   ],

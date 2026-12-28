@@ -2,7 +2,9 @@
 let conn = null;
 let isConnected = false;
 let qrCode = null;
-let gruposIds = []; // IDs resolvidos dos grupos destino
+let grupoAdminId = null;
+const gruposClientes = new Map();
+global.gruposClientesWhatsApp = gruposClientes;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
 let isConnecting = false;
@@ -26,7 +28,10 @@ const multer = require("multer");
 const { v4: uuidv4 } = require("uuid");
 
 const config = require("./config.json");
-const { ensureGroupJoined, resolverESalvarGrupos } = require("./js/whatsapp-group");
+const {
+  resolverESalvarGrupoAdmin,
+  resolverESalvarGruposClientes,
+} = require("./js/whatsapp-group");
 
 // 📧 Importar funções de email
 const { enviarEmail, enviarEmMassa, iniciarMonitoramento } = require("./js/envio-email");
@@ -94,6 +99,69 @@ async function resolveWhatsAppVersion() {
   return { version: FALLBACK_WA_VERSION, source: "fallback" };
 }
 
+async function encaminharMensagemParaAdmin(
+  sendMessage,
+  grupoId,
+  grupoNome,
+  mensagem,
+  descricao,
+  force = false,
+) {
+  try {
+    await sendMessage(grupoId, {
+      text: `📨 *${descricao} — ${grupoNome}*`,
+    });
+  } catch (error) {
+    console.error("Erro ao enviar identificação da mensagem ao admin:", {
+      grupoId,
+      error: error?.message || error,
+    });
+  }
+
+  try {
+    await sendMessage(grupoId, { forward: mensagem, force });
+  } catch (error) {
+    console.error("Erro ao encaminhar mensagem de grupo cliente ao admin:", {
+      grupoId,
+      error: error?.message || error,
+    });
+  }
+}
+
+function habilitarCopiaRespostasCliente(socket) {
+  const sendMessageOriginal = socket.sendMessage.bind(socket);
+
+  socket.sendMessage = async (jid, content, options) => {
+    const mensagemEnviada = await sendMessageOriginal(jid, content, options);
+    const grupoCliente = gruposClientes.get(jid);
+    const mensagemDeControle =
+      content && (content.delete || content.react || content.edit);
+
+    if (
+      grupoCliente &&
+      grupoAdminId &&
+      jid !== grupoAdminId &&
+      !mensagemDeControle
+    ) {
+      void encaminharMensagemParaAdmin(
+        sendMessageOriginal,
+        grupoAdminId,
+        grupoCliente.nome,
+        mensagemEnviada,
+        "Resposta do bot",
+        true,
+      ).catch((error) => {
+        console.error("Erro inesperado ao copiar resposta do bot ao admin:", {
+          grupoId: jid,
+          error: error?.message || error,
+        });
+      });
+    }
+
+    return mensagemEnviada;
+  };
+}
+
 function scheduleReconnect() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -126,6 +194,7 @@ async function connectToWhatsApp() {
       version,
       logger: pino({ level: "silent" }),
     });
+    habilitarCopiaRespostasCliente(conn);
 
     // Escutar mensagens recebidas (para futuras implementações)
     const dataVendas = JSON.parse(
@@ -135,6 +204,37 @@ async function connectToWhatsApp() {
     conn.ev.on("messages.upsert", async (m) => {
       try {
         if (!m.messages) return;
+
+        if (m.type === "notify" && grupoAdminId) {
+          for (const mensagem of m.messages) {
+            const grupoId = mensagem.key?.remoteJid;
+            const grupoCliente = gruposClientes.get(grupoId);
+
+            if (
+              !mensagem.message ||
+              mensagem.key.fromMe ||
+              grupoId === grupoAdminId ||
+              !grupoCliente
+            ) {
+              continue;
+            }
+
+            const remetente = mensagem.key.participant || "participante desconhecido";
+            void encaminharMensagemParaAdmin(
+              conn.sendMessage.bind(conn),
+              grupoAdminId,
+              `${grupoCliente.nome} — ${remetente}`,
+              mensagem,
+              "Mensagem recebida",
+            ).catch((error) => {
+              console.error("Erro inesperado ao copiar mensagem de cliente ao admin:", {
+                grupoId,
+                error: error?.message || error,
+              });
+            });
+          }
+        }
+
         const mek = m.messages[0];
         if (!mek.message) return;
         if (mek.key.fromMe) return;
@@ -171,20 +271,27 @@ async function connectToWhatsApp() {
         }
         console.log("Conectado ao WhatsApp");
 
-        // Resolver e salvar IDs dos grupos configurados
-        resolverESalvarGrupos(conn)
-          .then((ids) => {
-            gruposIds = ids;
-            console.log(`Grupos configurados: ${ids.join(", ")}`);
-            // Avisar todos os grupos da conexão
-            return Promise.all(
-              ids.map((gid) =>
-                conn.sendMessage(gid, { text: "*Conexão estabelecida com sucesso!*" })
-              )
+        resolverESalvarGrupoAdmin(conn)
+          .then(async (groupId) => {
+            grupoAdminId = groupId;
+            config.groupAdmin = groupId;
+            console.log(`Grupo administrativo configurado: ${groupId}`);
+            const gruposResolvidos = await resolverESalvarGruposClientes(conn);
+            gruposClientes.clear();
+            for (const grupo of gruposResolvidos) {
+              if (grupo.id !== grupoAdminId) {
+                gruposClientes.set(grupo.id, grupo);
+              }
+            }
+            console.log(
+              `Grupos clientes configurados: ${gruposClientes.size}`,
             );
+            return conn.sendMessage(groupId, {
+              text: "*Conexão estabelecida com sucesso!*",
+            });
           })
           .then(() => {
-            console.log("Aviso de conexão enviado aos grupos configurados.");
+            console.log("Aviso de conexão enviado ao grupo administrativo.");
 
             // 📧 Iniciar monitoramento de respostas de email (a cada 2 minutos)
             iniciarMonitoramento(conn, enviarMensagemWhatsApp, 2, enviarBufferWhatsApp);
@@ -197,6 +304,8 @@ async function connectToWhatsApp() {
       // Se desconectado
       if (connection === "close") {
         isConnected = false;
+        grupoAdminId = null;
+        gruposClientes.clear();
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
@@ -696,27 +805,25 @@ async function enviarMensagemWhatsApp(mensagem) {
       };
     }
 
-    if (!gruposIds || gruposIds.length === 0) {
+    if (!grupoAdminId) {
       return {
         success: false,
         code: "MISSING_RECIPIENT",
-        message: "Nenhum grupo destino resolvido. Verifique config.json['grupos'].",
-        details: { gruposIds },
+        message: "Nenhum grupo administrativo resolvido. Verifique config.json['groupAdmin'].",
+        details: { grupoAdminId },
       };
     }
 
-    console.log(`Enviando mensagem para ${gruposIds.length} grupo(s): ${gruposIds.join(", ")}`);
-    await Promise.all(
-      gruposIds.map((gid) => conn.sendMessage(gid, { text: mensagem }))
-    );
-    console.log("Mensagem enviada com sucesso para todos os grupos!");
+    console.log(`Enviando mensagem ao grupo administrativo: ${grupoAdminId}`);
+    await conn.sendMessage(grupoAdminId, { text: mensagem });
+    console.log("Mensagem enviada com sucesso ao grupo administrativo.");
 
     return { success: true, message: "Mensagem enviada com sucesso" };
   } catch (error) {
     const infoErro = formatarErroWhatsApp(error);
     console.error("Erro detalhado ao enviar mensagem:", {
       ...infoErro,
-      gruposIds,
+      grupoAdminId,
       stack: error?.stack,
     });
 
@@ -745,12 +852,12 @@ async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption, 
       };
     }
 
-    if (!gruposIds || gruposIds.length === 0) {
+    if (!grupoAdminId) {
       return {
         success: false,
         code: "MISSING_RECIPIENT",
-        message: "Nenhum grupo destino resolvido. Verifique config.json['grupos'].",
-        details: { gruposIds },
+        message: "Nenhum grupo administrativo resolvido. Verifique config.json['groupAdmin'].",
+        details: { grupoAdminId },
       };
     }
 
@@ -788,27 +895,23 @@ async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption, 
       messageContent.mentions = mentions;
     }
 
-    console.log(`Enviando arquivo para ${gruposIds.length} grupo(s): ${gruposIds.join(", ")}`, { fileName, mime });
+    console.log(`Enviando arquivo ao grupo administrativo: ${grupoAdminId}`, { fileName, mime });
     try {
-      await Promise.all(
-        gruposIds.map((gid) => conn.sendMessage(gid, messageContent))
-      );
+      await conn.sendMessage(grupoAdminId, messageContent);
     } catch (erroEnvio) {
       if (!messageContent.mentions) throw erroEnvio;
       console.error("Erro ao enviar arquivo com menção, tentando sem menção:", erroEnvio);
       delete messageContent.mentions;
-      await Promise.all(
-        gruposIds.map((gid) => conn.sendMessage(gid, messageContent))
-      );
+      await conn.sendMessage(grupoAdminId, messageContent);
     }
-    console.log("Arquivo enviado com sucesso para todos os grupos!");
+    console.log("Arquivo enviado com sucesso ao grupo administrativo.");
 
     return { success: true, message: "Arquivo enviado com sucesso" };
   } catch (error) {
     const infoErro = formatarErroWhatsApp(error);
     console.error("Erro ao enviar arquivo:", {
       ...infoErro,
-      gruposIds,
+      grupoAdminId,
       fileName,
     });
 
@@ -973,15 +1076,11 @@ app.post("/api/enviar-dados-bancarios", async (req, res) => {
 
     // Enviar com menção ao criador do produto no grupo
     let resultado;
-    if (criadoPor && conn && isConnected && gruposIds.length > 0) {
+    if (criadoPor && conn && isConnected && grupoAdminId) {
       try {
         const mentions = [criadoPor];
-        console.log(`Enviando dados bancários com menção a ${criadoPor} para ${gruposIds.length} grupo(s)`);
-        await Promise.all(
-          gruposIds.map((gid) =>
-            conn.sendMessage(gid, { text: mensagem, mentions })
-          )
-        );
+        console.log(`Enviando dados bancários com menção a ${criadoPor} para o grupo administrativo`);
+        await conn.sendMessage(grupoAdminId, { text: mensagem, mentions });
         resultado = { success: true, message: "Mensagem enviada com sucesso (com menção)" };
       } catch (error) {
         const infoErro = formatarErroWhatsApp(error);
@@ -1369,15 +1468,11 @@ async function enviarNotificacaoAcessoPagina(res, { titulo, descricao, codigoVen
     mencionarCriador;
 
   let resultado;
-  if (criadoPor && conn && isConnected && gruposIds.length > 0) {
+  if (criadoPor && conn && isConnected && grupoAdminId) {
     try {
       const mentions = [criadoPor];
-      console.log(`Enviando notificação de acesso com menção a ${criadoPor}`);
-      await Promise.all(
-        gruposIds.map((gid) =>
-          conn.sendMessage(gid, { text: mensagem, mentions })
-        )
-      );
+      console.log(`Enviando notificação de acesso com menção a ${criadoPor} ao grupo administrativo`);
+      await conn.sendMessage(grupoAdminId, { text: mensagem, mentions });
       resultado = { success: true, message: "Notificação enviada com sucesso (com menção)" };
     } catch (error) {
       console.error("Erro ao enviar com menção, tentando sem menção:", error);

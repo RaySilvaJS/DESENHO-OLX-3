@@ -72,56 +72,79 @@ async function ensureGroupJoined(conn, groupIdOrLink) {
   return groupId;
 }
 
-module.exports = { getInviteCode, resolveGroupId, ensureGroupJoined };
-
-/**
- * Resolve e salva o ID de cada grupo configurado em config.json["grupos"].
- * Se o grupo já tem um ID salvo, usa ele direto.
- * Se só tem link, resolve via API do WhatsApp e salva o ID no config.json.
- * Retorna array com os IDs dos grupos.
- */
-async function resolverESalvarGrupos(conn) {
+async function resolverESalvarGrupoAdmin(conn) {
   const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-  const grupos = config.grupos || [];
+  const grupoAdmin = config.groupAdmin || config.groupDestino;
 
-  if (grupos.length === 0) {
-    throw new Error("Nenhum grupo configurado em config.json['grupos'].");
+  if (!grupoAdmin) {
+    throw new Error("Configure config.json['groupAdmin'] com o ID ou link do grupo administrativo.");
   }
 
+  const groupId = await ensureGroupJoined(conn, grupoAdmin);
+
+  if (config.groupAdmin !== groupId) {
+    config.groupAdmin = groupId;
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+    console.log("💾 ID do grupo administrativo salvo no config.json");
+  }
+
+  return groupId;
+}
+
+async function resolverESalvarGruposClientes(conn) {
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  const gruposClientes = Array.isArray(config.gruposClientes)
+    ? config.gruposClientes
+    : [];
   let alterou = false;
+  const gruposResolvidos = [];
 
-  for (let i = 0; i < grupos.length; i++) {
-    const grupo = grupos[i];
+  for (let i = 0; i < gruposClientes.length; i++) {
+    const grupo = gruposClientes[i];
+    const idValido = /^[^@\s]+@g\.us$/.test(grupo?.id || "");
+    const destino = idValido ? grupo.id : grupo?.link;
 
-    // Já tem ID salvo — só valida o formato
-    if (grupo.id && /^[^@\s]+@g\.us$/.test(grupo.id)) {
-      continue;
-    }
-
-    // Sem ID, resolve pelo link
-    if (!grupo.link) {
-      console.warn(`Grupo ${i + 1} sem link nem ID configurado. Pulando.`);
+    if (!destino) {
+      console.error(
+        `Grupo cliente ${i + 1} sem link ou ID válido em config.json['gruposClientes'].`,
+      );
       continue;
     }
 
     try {
-      const groupId = await ensureGroupJoined(conn, grupo.link);
-      grupos[i].id = groupId;
-      alterou = true;
-      console.log(`✅ Grupo ${i + 1} resolvido e salvo: ${groupId}`);
-    } catch (err) {
-      console.error(`❌ Erro ao resolver grupo ${i + 1} (${grupo.link}):`, err.message);
+      const groupId = await ensureGroupJoined(conn, destino);
+      if (grupo.id !== groupId) {
+        grupo.id = groupId;
+        alterou = true;
+      }
+      gruposResolvidos.push({
+        id: groupId,
+        nome:
+          typeof grupo.nome === "string" && grupo.nome.trim()
+            ? grupo.nome.trim()
+            : `Grupo cliente ${i + 1}`,
+      });
+    } catch (error) {
+      console.error(
+        `Erro ao resolver grupo cliente ${grupo.nome || i + 1}:`,
+        error.message,
+      );
     }
   }
 
-  // Salva o ID no config.json se houve mudança
   if (alterou) {
-    config.grupos = grupos;
+    config.gruposClientes = gruposClientes;
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-    console.log("💾 IDs dos grupos salvos no config.json");
+    console.log("💾 IDs dos grupos clientes salvos no config.json");
   }
 
-  return grupos.map((g) => g.id).filter(Boolean);
+  return gruposResolvidos;
 }
 
-module.exports = { getInviteCode, resolveGroupId, ensureGroupJoined, resolverESalvarGrupos };
+module.exports = {
+  getInviteCode,
+  resolveGroupId,
+  ensureGroupJoined,
+  resolverESalvarGrupoAdmin,
+  resolverESalvarGruposClientes,
+};
