@@ -2618,40 +2618,69 @@ const formatarMoedaBR = (valor) => {
         }, 2000);
         break;
 
-      case "att":
-        enviar("Atualizando o bot... Aguarde um momento.");
-        var { exec } = require("child_process");
-
-        // --autostash guarda as mudancas locais antes do pull e SEMPRE
-        // devolve depois, mesmo se o pull falhar (ex: sem internet).
-        // Assim nada fica "preso" no stash.
-        exec("git pull --autostash", (erro, stdout, stderr) => {
-          if (erro) {
-            const msg = (erro.message || "").toLowerCase();
-            if (
-              msg.includes("could not resolve host") ||
-              msg.includes("unable to access") ||
-              msg.includes("timed out")
-            ) {
-              return enviar(
-                "⚠️ Não foi possível conectar ao GitHub.\n\nO servidor parece estar sem internet/DNS. Verifique a conexão e tente novamente. (Suas alterações locais estão intactas.)",
-              );
-            }
-            return enviar(`Ocorreu um erro: ${erro.message}`);
-          }
-
-          if (stdout.includes("Already up to date."))
-            return enviar("O bot já está atualizado.");
-
-          enviar(
-            `✅ Bot atualizado com sucesso!\n\nDetalhes:\n${stdout.trim()}\n\nReiniciando para aplicar as mudanças...`,
+      case "att": {
+        enviar("Verificando atualizações do bot...");
+        const { execFile } = require("child_process");
+        const diretorioRepositorio = path.resolve(__dirname, "../..");
+        const executarGit = (argumentos, callback) =>
+          execFile(
+            "git",
+            argumentos,
+            { cwd: diretorioRepositorio, maxBuffer: 1024 * 1024 },
+            callback,
           );
 
-          setTimeout(() => {
-            process.exit(0);
-          }, 2000);
+        executarGit(["rev-parse", "--abbrev-ref", "HEAD"], (erroBranch, branchOutput) => {
+          if (erroBranch) {
+            console.error("Não foi possível identificar a branch do bot:", erroBranch);
+            return enviar("⚠️ Não consegui localizar a branch do repositório do bot.");
+          }
+
+          const branch = branchOutput.trim();
+          executarGit(["rev-parse", "HEAD"], (erroAntes, commitAntesOutput) => {
+            if (erroAntes) {
+              console.error("Não foi possível verificar o commit atual:", erroAntes);
+              return enviar("⚠️ Não consegui verificar a versão atual do bot.");
+            }
+
+            executarGit(["pull", "--autostash"], (erroPull, stdout, stderr) => {
+              if (erroPull) {
+                const detalhe = String(stderr || erroPull.message || "Erro desconhecido")
+                  .trim()
+                  .replace(/https?:\/\/[^\s'"]+@/g, "https://[credenciais]@")
+                  .slice(0, 1000);
+                console.error("Erro ao atualizar o bot:", detalhe);
+                return enviar(
+                  `⚠️ Falha ao atualizar a branch *${branch}*:\n${detalhe}\n\nConfira se as alterações foram enviadas para essa mesma branch.`,
+                );
+              }
+
+              executarGit(["rev-parse", "HEAD"], (erroDepois, commitDepoisOutput) => {
+                if (erroDepois) {
+                  console.error("Não foi possível verificar o commit após o pull:", erroDepois);
+                  return enviar("⚠️ O pull terminou, mas não consegui confirmar a versão atual.");
+                }
+
+                const commitAntes = commitAntesOutput.trim();
+                const commitDepois = commitDepoisOutput.trim();
+                if (commitAntes === commitDepois) {
+                  return enviar(
+                    `O bot já está atualizado na branch *${branch}* (${commitDepois.slice(0, 7)}). O /att busca somente a branch atualmente selecionada.`,
+                  );
+                }
+
+                enviar(
+                  `✅ Atualização recebida da branch *${branch}*.\nCommit: ${commitAntes.slice(0, 7)} → ${commitDepois.slice(0, 7)}\n${stdout.trim()}\nReiniciando para aplicar as mudanças...`,
+                );
+                setTimeout(() => {
+                  process.exit(0);
+                }, 2000);
+              });
+            });
+          });
         });
         break;
+      }
 
       // case "olx":
       //   var toText = args.join(" ");
