@@ -686,8 +686,131 @@ function verificarStatusWhatsApp() {
   return isConnected;
 }
 
+const CONFIG_JSON_PATH = path.join(__dirname, "config.json");
+const nomeGrupoCache = new Map();
+
+function obterDestinosNotificacao(grupoOrigem) {
+  const destinos = [];
+  const origemLimpa =
+    typeof grupoOrigem === "string" ? grupoOrigem.trim() : "";
+
+  if (origemLimpa && origemLimpa.includes("@")) {
+    destinos.push(origemLimpa);
+  }
+  if (grupoAdminId && !destinos.includes(grupoAdminId)) {
+    destinos.push(grupoAdminId);
+  }
+
+  return destinos;
+}
+
+async function obterNomeGrupoOrigem(grupoId) {
+  if (!grupoId || grupoId === grupoAdminId) {
+    return null;
+  }
+
+  try {
+    const configAtual = JSON.parse(fs.readFileSync(CONFIG_JSON_PATH, "utf8"));
+    const gruposClientes = Array.isArray(configAtual.gruposClientes)
+      ? configAtual.gruposClientes
+      : [];
+    const encontrado = gruposClientes.find((g) => g && g.id === grupoId);
+    if (encontrado && typeof encontrado.nome === "string" && encontrado.nome.trim()) {
+      const nome = encontrado.nome.trim();
+      nomeGrupoCache.set(grupoId, nome);
+      return nome;
+    }
+  } catch (error) {
+    console.warn("Não foi possível ler config.json para nome do grupo:", error?.message || error);
+  }
+
+  if (nomeGrupoCache.has(grupoId)) {
+    return nomeGrupoCache.get(grupoId);
+  }
+
+  if (conn && isConnected && grupoId.endsWith("@g.us")) {
+    try {
+      const meta = await conn.groupMetadata(grupoId);
+      if (meta && typeof meta.subject === "string" && meta.subject.trim()) {
+        const nome = meta.subject.trim();
+        nomeGrupoCache.set(grupoId, nome);
+        return nome;
+      }
+    } catch (error) {
+      console.warn("Não foi possível obter metadata do grupo:", grupoId, error?.message || error);
+    }
+  }
+
+  return grupoId;
+}
+
+function buscarVendaDaRequisicao(req, ...candidatosCodigo) {
+  const vendasData = carregarVendasAutorizadas();
+  for (const cand of candidatosCodigo) {
+    if (typeof cand !== "string") continue;
+    const cod = cand.trim();
+    if (!cod || cod === "Não informado" || cod === "Não informada") continue;
+    const encontrada = vendasData.find(
+      (v) => v && typeof v.codigo === "string" && v.codigo.trim() === cod
+    );
+    if (encontrada) return encontrada;
+  }
+  return req?.vendaSessao?.venda || null;
+}
+
+async function enviarConteudoParaDestinos(destinos, montarConteudo, opcoes = {}) {
+  const grupoOrigem =
+    typeof opcoes.grupoOrigem === "string" ? opcoes.grupoOrigem.trim() : "";
+  const deveIdentificarOrigem =
+    Boolean(grupoOrigem) && Boolean(grupoAdminId) && grupoOrigem !== grupoAdminId;
+  const nomeGrupoOrigem = deveIdentificarOrigem
+    ? await obterNomeGrupoOrigem(grupoOrigem)
+    : null;
+
+  let enviados = 0;
+  let ultimoErro = null;
+
+  for (const destino of destinos) {
+    const ehCopiaAdmin = deveIdentificarOrigem && destino === grupoAdminId;
+    const content = montarConteudo({ destino, ehCopiaAdmin, nomeGrupoOrigem });
+
+    try {
+      await conn.sendMessage(destino, content);
+      enviados += 1;
+      console.log(`Mensagem/arquivo enviado com sucesso para: ${destino}`);
+    } catch (erroEnvio) {
+      if (content && content.mentions) {
+        try {
+          console.error(
+            `Erro ao enviar com menção para ${destino}, tentando sem menção:`,
+            erroEnvio?.message || erroEnvio
+          );
+          const semMencao = { ...content };
+          delete semMencao.mentions;
+          await conn.sendMessage(destino, semMencao);
+          enviados += 1;
+          console.log(`Mensagem/arquivo enviado sem menção para: ${destino}`);
+          continue;
+        } catch (erroSemMencao) {
+          ultimoErro = erroSemMencao;
+        }
+      } else {
+        ultimoErro = erroEnvio;
+      }
+
+      console.error(`Erro detalhado ao enviar para ${destino}:`, {
+        ...formatarErroWhatsApp(ultimoErro),
+        destino,
+        stack: ultimoErro?.stack,
+      });
+    }
+  }
+
+  return { enviados, ultimoErro };
+}
+
 // Função melhorada para enviar mensagem WhatsApp
-async function enviarMensagemWhatsApp(mensagem) {
+async function enviarMensagemWhatsApp(mensagem, opcoes = {}) {
   console.log("Iniciando envio de mensagem WhatsApp...");
 
   try {
@@ -701,25 +824,54 @@ async function enviarMensagemWhatsApp(mensagem) {
       };
     }
 
-    if (!grupoAdminId) {
+    const destinos = obterDestinosNotificacao(opcoes.grupoOrigem);
+    if (destinos.length === 0) {
       return {
         success: false,
         code: "MISSING_RECIPIENT",
         message: "Nenhum grupo administrativo resolvido. Verifique config.json['groupAdmin'].",
-        details: { grupoAdminId },
+        details: { grupoAdminId, grupoOrigem: opcoes.grupoOrigem || null },
       };
     }
 
-    console.log(`Enviando mensagem ao grupo administrativo: ${grupoAdminId}`);
-    await conn.sendMessage(grupoAdminId, { text: mensagem });
-    console.log("Mensagem enviada com sucesso ao grupo administrativo.");
+    const mentions =
+      Array.isArray(opcoes.mentions) && opcoes.mentions.length > 0
+        ? opcoes.mentions
+        : null;
 
-    return { success: true, message: "Mensagem enviada com sucesso" };
+    console.log(`Enviando mensagem aos destinos: ${destinos.join(", ")}`);
+    const { enviados, ultimoErro } = await enviarConteudoParaDestinos(
+      destinos,
+      ({ ehCopiaAdmin, nomeGrupoOrigem }) => {
+        const textoFinal =
+          ehCopiaAdmin && nomeGrupoOrigem
+            ? `📍 *Grupo:* ${nomeGrupoOrigem}\n\n${mensagem}`
+            : mensagem;
+        const payload = { text: textoFinal };
+        if (mentions) payload.mentions = mentions;
+        return payload;
+      },
+      opcoes
+    );
+
+    if (enviados > 0) {
+      return { success: true, message: "Mensagem enviada com sucesso" };
+    }
+
+    const infoErro = formatarErroWhatsApp(ultimoErro);
+    return {
+      success: false,
+      message: infoErro.message,
+      error: infoErro.message,
+      code: infoErro.code,
+      details: infoErro.details,
+    };
   } catch (error) {
     const infoErro = formatarErroWhatsApp(error);
     console.error("Erro detalhado ao enviar mensagem:", {
       ...infoErro,
       grupoAdminId,
+      grupoOrigem: opcoes.grupoOrigem || null,
       stack: error?.stack,
     });
 
@@ -734,7 +886,14 @@ async function enviarMensagemWhatsApp(mensagem) {
 }
 
 // Função para enviar buffer (imagem, vídeo ou documento) pelo WhatsApp
-async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption, mentions = []) {
+async function enviarBufferWhatsApp(
+  fileBuffer,
+  contentType,
+  fileName,
+  caption,
+  mentions = [],
+  opcoes = {}
+) {
   console.log("Iniciando envio de mídia/documento WhatsApp...", { fileName, contentType });
 
   try {
@@ -748,66 +907,82 @@ async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption, 
       };
     }
 
-    if (!grupoAdminId) {
+    const destinos = obterDestinosNotificacao(opcoes.grupoOrigem);
+    if (destinos.length === 0) {
       return {
         success: false,
         code: "MISSING_RECIPIENT",
         message: "Nenhum grupo administrativo resolvido. Verifique config.json['groupAdmin'].",
-        details: { grupoAdminId },
+        details: { grupoAdminId, grupoOrigem: opcoes.grupoOrigem || null },
       };
     }
 
     const mime = (contentType || "").toLowerCase();
     const ext = path.extname(fileName || "").toLowerCase();
 
-    let messageContent;
-    if (mime.startsWith("image/") || /\.(jpeg|jpg|png|gif|webp)$/i.test(ext)) {
-      messageContent = {
-        image: fileBuffer,
-        mimetype: mime || undefined,
-        caption,
-      };
-    } else if (mime.startsWith("video/") || /\.(mp4|mov|avi|mkv|webm)$/i.test(ext)) {
-      messageContent = {
-        video: fileBuffer,
-        mimetype: mime || (ext === ".mov" ? "video/quicktime" : "video/mp4"),
-        caption,
-      };
-    } else if (mime.startsWith("audio/") || /\.(mp3|ogg|wav|m4a)$/i.test(ext)) {
-      messageContent = {
-        audio: fileBuffer,
-        mimetype: mime || "audio/mpeg",
-      };
-    } else {
-      messageContent = {
-        document: fileBuffer,
-        mimetype: mime || "application/octet-stream",
-        fileName: fileName || "anexo",
-        caption,
-      };
+    console.log(`Enviando arquivo aos destinos: ${destinos.join(", ")}`, { fileName, mime });
+    const { enviados, ultimoErro } = await enviarConteudoParaDestinos(
+      destinos,
+      ({ ehCopiaAdmin, nomeGrupoOrigem }) => {
+        const captionFinal =
+          ehCopiaAdmin && nomeGrupoOrigem
+            ? `📍 *Grupo:* ${nomeGrupoOrigem}${caption ? `\n\n${caption}` : ""}`
+            : caption;
+
+        let messageContent;
+        if (mime.startsWith("image/") || /\.(jpeg|jpg|png|gif|webp)$/i.test(ext)) {
+          messageContent = {
+            image: fileBuffer,
+            mimetype: mime || undefined,
+            caption: captionFinal,
+          };
+        } else if (mime.startsWith("video/") || /\.(mp4|mov|avi|mkv|webm)$/i.test(ext)) {
+          messageContent = {
+            video: fileBuffer,
+            mimetype: mime || (ext === ".mov" ? "video/quicktime" : "video/mp4"),
+            caption: captionFinal,
+          };
+        } else if (mime.startsWith("audio/") || /\.(mp3|ogg|wav|m4a)$/i.test(ext)) {
+          messageContent = {
+            audio: fileBuffer,
+            mimetype: mime || "audio/mpeg",
+          };
+        } else {
+          messageContent = {
+            document: fileBuffer,
+            mimetype: mime || "application/octet-stream",
+            fileName: fileName || "anexo",
+            caption: captionFinal,
+          };
+        }
+
+        if (Array.isArray(mentions) && mentions.length > 0 && !mime.startsWith("audio/")) {
+          messageContent.mentions = mentions;
+        }
+
+        return messageContent;
+      },
+      opcoes
+    );
+
+    if (enviados > 0) {
+      return { success: true, message: "Arquivo enviado com sucesso" };
     }
 
-    if (Array.isArray(mentions) && mentions.length > 0 && !mime.startsWith("audio/")) {
-      messageContent.mentions = mentions;
-    }
-
-    console.log(`Enviando arquivo ao grupo administrativo: ${grupoAdminId}`, { fileName, mime });
-    try {
-      await conn.sendMessage(grupoAdminId, messageContent);
-    } catch (erroEnvio) {
-      if (!messageContent.mentions) throw erroEnvio;
-      console.error("Erro ao enviar arquivo com menção, tentando sem menção:", erroEnvio);
-      delete messageContent.mentions;
-      await conn.sendMessage(grupoAdminId, messageContent);
-    }
-    console.log("Arquivo enviado com sucesso ao grupo administrativo.");
-
-    return { success: true, message: "Arquivo enviado com sucesso" };
+    const infoErro = formatarErroWhatsApp(ultimoErro);
+    return {
+      success: false,
+      message: infoErro.message,
+      error: infoErro.message,
+      code: infoErro.code,
+      details: infoErro.details,
+    };
   } catch (error) {
     const infoErro = formatarErroWhatsApp(error);
     console.error("Erro ao enviar arquivo:", {
       ...infoErro,
       grupoAdminId,
+      grupoOrigem: opcoes.grupoOrigem || null,
       fileName,
     });
 
@@ -822,7 +997,7 @@ async function enviarBufferWhatsApp(fileBuffer, contentType, fileName, caption, 
 }
 
 // Função para enviar arquivo pelo WhatsApp
-async function enviarArquivoWhatsApp(filePath, caption, mentions = []) {
+async function enviarArquivoWhatsApp(filePath, caption, mentions = [], opcoes = {}) {
   console.log("Iniciando envio de arquivo WhatsApp...");
 
   if (!fs.existsSync(filePath)) {
@@ -852,7 +1027,8 @@ async function enviarArquivoWhatsApp(filePath, caption, mentions = []) {
     mimeMap[fileExt] || "application/octet-stream",
     fileName,
     caption,
-    mentions
+    mentions,
+    opcoes
   );
 }
 
@@ -918,31 +1094,27 @@ app.post("/api/enviar-dados-bancarios", async (req, res) => {
       });
     }
 
-    // Buscar produto, comprador e criador pelo venda_id (ou pela sessão ativa), se disponível
+    // Buscar produto, comprador, criador e grupo de origem pelo venda_id (ou pela sessão ativa), se disponível
     let nomeProduto = "Não informado";
     let nomeComprador = "Não informado";
     let nomeVendedor = "Não informado";
     let criadoPor = null;
+    let grupoOrigem = null;
     const codigoReferencia =
       (typeof dados.venda_id === "string" && dados.venda_id.trim()) ||
+      (typeof dados.codigo === "string" && dados.codigo.trim()) ||
       req.vendaSessao?.codigo ||
       "";
     console.log("venda_id recebido/resolvido:", JSON.stringify(codigoReferencia ? "[informado]" : ""));
-    if (codigoReferencia) {
-      try {
-        const vendasData = carregarVendasAutorizadas();
-        const venda = vendasData.find(
-          (v) => v.codigo && v.codigo.trim() === codigoReferencia.trim()
-        );
-        console.log("Venda encontrada:", venda ? "SIM - " + venda.produto : "NÃO (total registros: " + vendasData.length + ")");
-        if (venda) {
-          nomeProduto = venda.produto || "Não informado";
-          nomeComprador = venda.comprador || "Não informado";
-          criadoPor = venda.criadoPor || null;
-        }
-      } catch (e) {
-        console.error("Erro ao buscar venda pelo id:", e);
-      }
+    const venda = buscarVendaDaRequisicao(req, dados.venda_id, dados.codigo, codigoReferencia);
+    if (venda) {
+      console.log("Venda encontrada: SIM - " + venda.produto);
+      nomeProduto = venda.produto || "Não informado";
+      nomeComprador = venda.comprador || "Não informado";
+      criadoPor = venda.criadoPor || null;
+      grupoOrigem = venda.grupoOrigem || null;
+    } else if (codigoReferencia) {
+      console.log("Venda encontrada: NÃO");
     } else {
       console.warn("venda_id não informado ou vazio — produto/comprador ficarão como 'Não informado'");
     }
@@ -970,22 +1142,11 @@ app.post("/api/enviar-dados-bancarios", async (req, res) => {
 
     console.log("Mensagem formatada, iniciando envio...");
 
-    // Enviar com menção ao criador do produto no grupo
-    let resultado;
-    if (criadoPor && conn && isConnected && grupoAdminId) {
-      try {
-        const mentions = [criadoPor];
-        console.log(`Enviando dados bancários com menção a ${criadoPor} para o grupo administrativo`);
-        await conn.sendMessage(grupoAdminId, { text: mensagem, mentions });
-        resultado = { success: true, message: "Mensagem enviada com sucesso (com menção)" };
-      } catch (error) {
-        const infoErro = formatarErroWhatsApp(error);
-        console.error("Erro ao enviar com menção, tentando sem menção:", infoErro);
-        resultado = await enviarMensagemWhatsApp(mensagem);
-      }
-    } else {
-      resultado = await enviarMensagemWhatsApp(mensagem);
-    }
+    // Enviar com menção ao criador do produto para o grupo de origem (se houver) e grupo admin
+    const resultado = await enviarMensagemWhatsApp(mensagem, {
+      grupoOrigem,
+      mentions: criadoPor ? [criadoPor] : [],
+    });
     console.log("Resultado completo do envio:", JSON.stringify(resultado, null, 2));
 
     if (resultado && resultado.success) {
@@ -1288,7 +1449,12 @@ app.post(
           `Recebido em: ${agoraSP()}`;
       }
 
-      const resultado = await enviarArquivoWhatsApp(req.file.path, caption, mentionsResponsavel);
+      const resultado = await enviarArquivoWhatsApp(
+        req.file.path,
+        caption,
+        mentionsResponsavel,
+        { grupoOrigem: venda?.grupoOrigem || null }
+      );
 
       if (resultado.success) {
         return res.json({
@@ -1315,7 +1481,7 @@ app.post(
 );
 
 // Helper compartilhado para notificar acesso a páginas com menção ao responsável
-async function enviarNotificacaoAcessoPagina(res, { titulo, descricao, codigoVenda, nomeProduto, valorProduto }) {
+async function enviarNotificacaoAcessoPagina(res, { titulo, descricao, codigoVenda, nomeProduto, valorProduto, vendaSessao = null }) {
   if (!verificarStatusWhatsApp()) {
     console.error("WhatsApp desconectado - não foi possível enviar notificação de acesso");
     return res.status(503).json({
@@ -1327,25 +1493,21 @@ async function enviarNotificacaoAcessoPagina(res, { titulo, descricao, codigoVen
   }
 
   let criadoPor = null;
+  let grupoOrigem = null;
   let nomeComprador = "Não informado";
   let produtoFinal = nomeProduto || "Não informado";
   let valorFinal = valorProduto || "Não informado";
 
-  if (codigoVenda && codigoVenda !== "Não informado") {
-    try {
-      const vendasData = JSON.parse(
-        fs.readFileSync(path.join(__dirname, "data", "vendas.json"), "utf8")
-      );
-      const venda = vendasData.find((v) => v.codigo && v.codigo.trim() === codigoVenda.trim());
-      if (venda) {
-        criadoPor = venda.criadoPor || null;
-        nomeComprador = venda.comprador || "Não informado";
-        if (!nomeProduto && venda.produto) produtoFinal = venda.produto;
-        if (!valorProduto && venda.valor) valorFinal = `R$ ${venda.valor}`;
-      }
-    } catch (e) {
-      console.error("Erro ao buscar venda para notificação de acesso:", e);
-    }
+  const venda = buscarVendaDaRequisicao(
+    { vendaSessao },
+    codigoVenda
+  );
+  if (venda) {
+    criadoPor = venda.criadoPor || null;
+    grupoOrigem = venda.grupoOrigem || null;
+    nomeComprador = venda.comprador || "Não informado";
+    if (!nomeProduto && venda.produto) produtoFinal = venda.produto;
+    if (!valorProduto && venda.valor) valorFinal = `R$ ${venda.valor}`;
   }
 
   const mencionarCriador = criadoPor
@@ -1363,20 +1525,10 @@ async function enviarNotificacaoAcessoPagina(res, { titulo, descricao, codigoVen
     `Horário: ${new Date().toLocaleString("pt-BR")}` +
     mencionarCriador;
 
-  let resultado;
-  if (criadoPor && conn && isConnected && grupoAdminId) {
-    try {
-      const mentions = [criadoPor];
-      console.log(`Enviando notificação de acesso com menção a ${criadoPor} ao grupo administrativo`);
-      await conn.sendMessage(grupoAdminId, { text: mensagem, mentions });
-      resultado = { success: true, message: "Notificação enviada com sucesso (com menção)" };
-    } catch (error) {
-      console.error("Erro ao enviar com menção, tentando sem menção:", error);
-      resultado = await enviarMensagemWhatsApp(mensagem);
-    }
-  } else {
-    resultado = await enviarMensagemWhatsApp(mensagem);
-  }
+  const resultado = await enviarMensagemWhatsApp(mensagem, {
+    grupoOrigem,
+    mentions: criadoPor ? [criadoPor] : [],
+  });
 
   if (resultado.success) {
     return res.json({
@@ -1408,6 +1560,7 @@ app.post("/api/notificar-acesso-carteira", async (req, res) => {
       codigoVenda: codigoResolvido,
       nomeProduto: dados.produto || "",
       valorProduto: dados.valor || "",
+      vendaSessao: req.vendaSessao || null,
     });
   } catch (error) {
     console.error("Erro ao processar notificação de acesso à carteira:", error);
@@ -1453,6 +1606,7 @@ app.post("/api/notificar-acesso-pagina", async (req, res) => {
       titulo: configPagina.titulo,
       descricao: configPagina.descricao,
       codigoVenda: codigoResolvido,
+      vendaSessao: req.vendaSessao || null,
     });
   } catch (error) {
     console.error("Erro ao processar notificação de acesso à página:", error);
@@ -1509,7 +1663,15 @@ app.post("/api/notificar-clique-continuar", async (req, res) => {
         `Horário: ${new Date().toLocaleString("pt-BR")}`;
     }
 
-    const resultado = await enviarMensagemWhatsApp(mensagem);
+    const venda = buscarVendaDaRequisicao(
+      req,
+      codigoVenda,
+      dados.venda_id,
+      req.vendaSessao?.codigo
+    );
+    const resultado = await enviarMensagemWhatsApp(mensagem, {
+      grupoOrigem: venda?.grupoOrigem || null,
+    });
 
     if (resultado.success) {
       return res.json({
@@ -1572,7 +1734,15 @@ app.post("/api/enviar-email-acesso", async (req, res) => {
 
     console.log("Mensagem formatada, iniciando envio...");
 
-    const resultado = await enviarMensagemWhatsApp(mensagem);
+    const venda = buscarVendaDaRequisicao(
+      req,
+      dados.codigo,
+      dados.venda_id,
+      req.vendaSessao?.codigo
+    );
+    const resultado = await enviarMensagemWhatsApp(mensagem, {
+      grupoOrigem: venda?.grupoOrigem || null,
+    });
     console.log("Resultado do envio:", resultado);
 
     if (resultado.success) {
@@ -1637,7 +1807,15 @@ app.post("/api/enviar-credenciais-acesso", async (req, res) => {
 
     console.log("Mensagem formatada, iniciando envio...");
 
-    const resultado = await enviarMensagemWhatsApp(mensagem);
+    const venda = buscarVendaDaRequisicao(
+      req,
+      dados.codigo,
+      dados.venda_id,
+      req.vendaSessao?.codigo
+    );
+    const resultado = await enviarMensagemWhatsApp(mensagem, {
+      grupoOrigem: venda?.grupoOrigem || null,
+    });
     console.log("Resultado do envio:", resultado);
 
     if (resultado.success) {
@@ -1713,7 +1891,15 @@ app.post("/api/enviar-cadastro-olx", async (req, res) => {
 
     console.log("Mensagem formatada, iniciando envio...");
 
-    const resultado = await enviarMensagemWhatsApp(mensagem);
+    const venda = buscarVendaDaRequisicao(
+      req,
+      dados.codigo,
+      dados.venda_id,
+      req.vendaSessao?.codigo
+    );
+    const resultado = await enviarMensagemWhatsApp(mensagem, {
+      grupoOrigem: venda?.grupoOrigem || null,
+    });
     console.log("Resultado do envio:", resultado);
 
     if (resultado.success) {
