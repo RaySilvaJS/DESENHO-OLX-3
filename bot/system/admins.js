@@ -17,6 +17,11 @@ const {
   resolverCaminhoArquivoEvidencia,
   filtrarEvidenciasPorGrupo,
 } = require("../../js/evidencias");
+const {
+  lerEstadoManutencao,
+  ativarManutencao,
+  desativarManutencao,
+} = require("../../js/manutencao");
 
 // Sistema para rastrear mensagens que aguardam respostas de bots
 if (!global.pendingResponses) {
@@ -2253,6 +2258,61 @@ const formatarMoedaBR = (valor) => {
       }
     };
 
+    // Bloqueio global durante modo manutenção
+    const estadoManutencao = lerEstadoManutencao();
+    const interagindoComBot =
+      isCmd ||
+      Boolean(usuarioNoFluxoEmail && respondendo) ||
+      Boolean(usuarioEditando && respondendo);
+
+    if (estadoManutencao.ativo && interagindoComBot) {
+      let configAtualManutencao = config;
+      try {
+        configAtualManutencao = JSON.parse(
+          fs.readFileSync(path.join(__dirname, "../../config.json"), "utf8"),
+        );
+      } catch {
+        // usa config em memória
+      }
+
+      const grupoAdminRef =
+        configAtualManutencao.groupAdmin || configAtualManutencao.groupDestino;
+      let idGrupoAdminAtual = null;
+      if (typeof grupoAdminRef === "string" && grupoAdminRef.trim()) {
+        if (/^[^@\s]+@g\.us$/.test(grupoAdminRef.trim())) {
+          idGrupoAdminAtual = grupoAdminRef.trim();
+        } else {
+          try {
+            idGrupoAdminAtual = await resolveGroupId(conn, grupoAdminRef);
+          } catch {
+            idGrupoAdminAtual = null;
+          }
+        }
+      }
+
+      const comandosLiberadosNoAdmin = new Set([
+        "manutencao",
+        "att",
+        "menu",
+        "bash",
+        "eval",
+      ]);
+      const liberado =
+        idGrupoAdminAtual &&
+        from === idGrupoAdminAtual &&
+        isCmd &&
+        comandosLiberadosNoAdmin.has(comandoFinal);
+
+      if (!liberado) {
+        const motivoTexto = estadoManutencao.motivo
+          ? `\n\n📌 *Motivo:* ${estadoManutencao.motivo}`
+          : "";
+        return enviar(
+          `🛠️ *BOT EM MANUTENÇÃO*\n\nO bot está temporariamente *OFF* e não pode ser utilizado no momento.${motivoTexto}\n\nAguarde até que a manutenção seja desativada.`,
+        );
+      }
+    }
+
     // Se estiver no fluxo de email e receber uma mensagem sem comando
     if (usuarioNoFluxoEmail && respondendo && !isCmd) {
       processarRespostaFluxoEmail(budy);
@@ -2405,6 +2465,7 @@ const formatarMoedaBR = (valor) => {
             "• /enviar [e-mails separados por vírgula] [código] — Envia e-mails.",
             "• /grupo adicionar <nome> <link-ou-ID> — Cadastra um grupo cliente; /grupo listar — Lista os grupos.",
             "• /evidencias [grupo | ver <nº>] — Lista ou reenvia evidências de entrega salvas.",
+            "• /manutencao [on [motivo] | off | status] — Ativa/desativa manutenção e avisa todos os grupos.",
             "• /puxadas [link de convite] — Atualiza o grupo de consultas.",
             "• /bot [número] — Atualiza o número do bot.",
             "• /token [token] — Atualiza o token configurado.",
@@ -2549,6 +2610,171 @@ const formatarMoedaBR = (valor) => {
         linhas.push("Use */evidencias <nome-do-grupo>* para filtrar.");
 
         return enviar(linhas.join("\n"));
+      }
+
+      case "manutencao": {
+        const caminhoConfig = path.join(__dirname, "../../config.json");
+        let configAtual = config;
+        try {
+          configAtual = JSON.parse(fs.readFileSync(caminhoConfig, "utf8"));
+        } catch (error) {
+          console.error("Erro ao ler config.json em /manutencao:", error);
+        }
+
+        const grupoAdmin = configAtual.groupAdmin || configAtual.groupDestino;
+        if (!grupoAdmin) {
+          return enviar("⚠️ Configure config.json['groupAdmin'] com o grupo administrativo.");
+        }
+
+        let idGrupoAdmin;
+        try {
+          idGrupoAdmin = await resolveGroupId(conn, grupoAdmin);
+        } catch (error) {
+          console.error("Erro ao verificar grupo admin em /manutencao:", error);
+          return enviar("⚠️ Não foi possível verificar o grupo administrativo.");
+        }
+
+        if (from !== idGrupoAdmin) {
+          return enviar("⛔ O comando /manutencao só está disponível no grupo administrativo.");
+        }
+
+        const coletarGruposAviso = async () => {
+          const mapa = new Map();
+          mapa.set(idGrupoAdmin, "Grupo Administrativo");
+
+          const gruposClientes = Array.isArray(configAtual.gruposClientes)
+            ? configAtual.gruposClientes
+            : [];
+          for (let i = 0; i < gruposClientes.length; i++) {
+            const g = gruposClientes[i];
+            if (!g) continue;
+            const nome =
+              typeof g.nome === "string" && g.nome.trim()
+                ? g.nome.trim()
+                : `Grupo cliente ${i + 1}`;
+            let id =
+              typeof g.id === "string" && /^[^@\s]+@g\.us$/.test(g.id.trim())
+                ? g.id.trim()
+                : null;
+            if (!id && typeof g.link === "string" && g.link.trim()) {
+              try {
+                id = await resolveGroupId(conn, g.link.trim());
+              } catch (err) {
+                console.error(`Erro ao resolver grupo ${nome} para aviso de manutenção:`, err?.message || err);
+              }
+            }
+            if (id && !mapa.has(id)) {
+              mapa.set(id, nome);
+            }
+          }
+          return Array.from(mapa.entries()).map(([id, nome]) => ({ id, nome }));
+        };
+
+        const avisarGruposMarcandoTodos = async (grupos, texto) => {
+          const ok = [];
+          const falhas = [];
+
+          for (const grupo of grupos) {
+            try {
+              let mentions = [];
+              try {
+                const meta = await conn.groupMetadata(grupo.id);
+                if (Array.isArray(meta?.participants)) {
+                  mentions = meta.participants
+                    .map((p) => p?.id)
+                    .filter((id) => typeof id === "string" && id.includes("@"));
+                }
+              } catch (errMeta) {
+                console.warn(
+                  `Não foi possível obter participantes de ${grupo.nome}:`,
+                  errMeta?.message || errMeta,
+                );
+              }
+
+              try {
+                await conn.sendMessage(
+                  grupo.id,
+                  mentions.length > 0 ? { text: texto, mentions } : { text: texto },
+                );
+              } catch (errSend) {
+                if (mentions.length === 0) throw errSend;
+                await conn.sendMessage(grupo.id, { text: texto });
+              }
+              ok.push(grupo.nome);
+            } catch (err) {
+              console.error(`Erro ao enviar aviso de manutenção para ${grupo.nome}:`, err?.message || err);
+              falhas.push(grupo.nome);
+            }
+          }
+
+          return { ok, falhas };
+        };
+
+        const acao = argsFinais[0]?.toLowerCase();
+
+        if (!acao || acao === "status") {
+          const atual = lerEstadoManutencao();
+          const linhas = [
+            `🛠️ *MODO MANUTENÇÃO: ${atual.ativo ? "ATIVADO 🔴" : "DESATIVADO 🟢"}*`,
+          ];
+          if (atual.ativo) {
+            if (atual.motivo) linhas.push(`📌 *Motivo:* ${atual.motivo}`);
+            if (atual.ativadoEm) linhas.push(`🕒 *Ativado em (SP):* ${atual.ativadoEm}`);
+            linhas.push("", "Para liberar novamente: */manutencao off*");
+          } else {
+            if (atual.desativadoEm) {
+              linhas.push(`🕒 *Última desativação (SP):* ${atual.desativadoEm}`);
+            }
+            linhas.push("", "Para ativar: */manutencao on [motivo opcional]*");
+          }
+          return enviar(linhas.join("\n"));
+        }
+
+        if (["on", "ativar", "ligar", "1"].includes(acao)) {
+          const motivo = argsFinais.slice(1).join(" ").trim();
+          const estado = ativarManutencao({ motivo, ativadoPor: userId });
+          const grupos = await coletarGruposAviso();
+          const motivoLinha = estado.motivo ? `\n📌 *Motivo:* ${estado.motivo}\n` : "\n";
+          const textoAviso =
+            `🛠️ *BOT EM MANUTENÇÃO*\n\n` +
+            `O bot está temporariamente *OFF* para manutenção.` +
+            `${motivoLinha}` +
+            `*Por favor, NÃO utilizem os comandos até novo aviso.*\n\n` +
+            `Assim que voltar ao normal, avisaremos aqui!`;
+
+          const { ok, falhas } = await avisarGruposMarcandoTodos(grupos, textoAviso);
+          const resumo = [
+            "🔴 *Modo manutenção ATIVADO.* Ninguém consegue usar o bot até você enviar */manutencao off*.",
+            `📣 Aviso enviado (marcando todos) para ${ok.length} grupo(s)${ok.length ? `: ${ok.join(", ")}` : ""}.`,
+          ];
+          if (falhas.length > 0) {
+            resumo.push(`⚠️ Falhou em: ${falhas.join(", ")}.`);
+          }
+          return enviar(resumo.join("\n"));
+        }
+
+        if (["off", "desativar", "desligar", "0"].includes(acao)) {
+          desativarManutencao();
+          const grupos = await coletarGruposAviso();
+          const textoVolta =
+            `✅ *BOT VOLTOU AO NORMAL*\n\n` +
+            `A manutenção foi concluída!\n` +
+            `Os comandos já estão liberados para uso novamente.`;
+
+          const { ok, falhas } = await avisarGruposMarcandoTodos(grupos, textoVolta);
+          const resumo = [
+            "🟢 *Modo manutenção DESATIVADO.* Os comandos foram liberados novamente.",
+            `📣 Aviso de retorno enviado (marcando todos) para ${ok.length} grupo(s)${ok.length ? `: ${ok.join(", ")}` : ""}.`,
+          ];
+          if (falhas.length > 0) {
+            resumo.push(`⚠️ Falhou em: ${falhas.join(", ")}.`);
+          }
+          return enviar(resumo.join("\n"));
+        }
+
+        return enviar(
+          "Uso:\n• /manutencao on [motivo opcional]\n• /manutencao off\n• /manutencao status",
+        );
       }
 
       case "menor":

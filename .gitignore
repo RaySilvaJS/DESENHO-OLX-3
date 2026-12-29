@@ -2,6 +2,7 @@
 DESENHO-OLX.zip
 data/cache_contatos_anuncios.json
 data/evidencias.json
+data/manutencao.json
 
 # Ignora tudo dentro de auth_info_baileys, exceto o creds.json
 bot/auth_info_baileys/*
