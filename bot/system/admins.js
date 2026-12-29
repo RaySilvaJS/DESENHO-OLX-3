@@ -2362,15 +2362,9 @@ const formatarMoedaBR = (valor) => {
 
         config.gruposClientes = gruposClientes;
         configJSON.gruposClientes = gruposClientes;
-        if (global.gruposClientesWhatsApp instanceof Map) {
-          global.gruposClientesWhatsApp.set(idGrupoCliente, {
-            id: idGrupoCliente,
-            nome: grupoSalvo.nome,
-          });
-        }
 
         return enviar(
-          `✅ Grupo *${grupoSalvo.nome}* cadastrado. As mensagens e respostas do bot desse grupo também serão copiadas ao admin.`,
+          `✅ Grupo *${grupoSalvo.nome}* cadastrado. O bot manterá as respostas dos comandos neste grupo.`,
         );
       }
 

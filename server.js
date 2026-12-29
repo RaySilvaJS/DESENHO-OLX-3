@@ -3,8 +3,6 @@ let conn = null;
 let isConnected = false;
 let qrCode = null;
 let grupoAdminId = null;
-const gruposClientes = new Map();
-global.gruposClientesWhatsApp = gruposClientes;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
 let isConnecting = false;
@@ -99,69 +97,6 @@ async function resolveWhatsAppVersion() {
   return { version: FALLBACK_WA_VERSION, source: "fallback" };
 }
 
-async function encaminharMensagemParaAdmin(
-  sendMessage,
-  grupoId,
-  grupoNome,
-  mensagem,
-  descricao,
-  force = false,
-) {
-  try {
-    await sendMessage(grupoId, {
-      text: `📨 *${descricao} — ${grupoNome}*`,
-    });
-  } catch (error) {
-    console.error("Erro ao enviar identificação da mensagem ao admin:", {
-      grupoId,
-      error: error?.message || error,
-    });
-  }
-
-  try {
-    await sendMessage(grupoId, { forward: mensagem, force });
-  } catch (error) {
-    console.error("Erro ao encaminhar mensagem de grupo cliente ao admin:", {
-      grupoId,
-      error: error?.message || error,
-    });
-  }
-}
-
-function habilitarCopiaRespostasCliente(socket) {
-  const sendMessageOriginal = socket.sendMessage.bind(socket);
-
-  socket.sendMessage = async (jid, content, options) => {
-    const mensagemEnviada = await sendMessageOriginal(jid, content, options);
-    const grupoCliente = gruposClientes.get(jid);
-    const mensagemDeControle =
-      content && (content.delete || content.react || content.edit);
-
-    if (
-      grupoCliente &&
-      grupoAdminId &&
-      jid !== grupoAdminId &&
-      !mensagemDeControle
-    ) {
-      void encaminharMensagemParaAdmin(
-        sendMessageOriginal,
-        grupoAdminId,
-        grupoCliente.nome,
-        mensagemEnviada,
-        "Resposta do bot",
-        true,
-      ).catch((error) => {
-        console.error("Erro inesperado ao copiar resposta do bot ao admin:", {
-          grupoId: jid,
-          error: error?.message || error,
-        });
-      });
-    }
-
-    return mensagemEnviada;
-  };
-}
-
 function scheduleReconnect() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -194,7 +129,6 @@ async function connectToWhatsApp() {
       version,
       logger: pino({ level: "silent" }),
     });
-    habilitarCopiaRespostasCliente(conn);
 
     // Escutar mensagens recebidas (para futuras implementações)
     const dataVendas = JSON.parse(
@@ -204,37 +138,6 @@ async function connectToWhatsApp() {
     conn.ev.on("messages.upsert", async (m) => {
       try {
         if (!m.messages) return;
-
-        if (m.type === "notify" && grupoAdminId) {
-          for (const mensagem of m.messages) {
-            const grupoId = mensagem.key?.remoteJid;
-            const grupoCliente = gruposClientes.get(grupoId);
-
-            if (
-              !mensagem.message ||
-              mensagem.key.fromMe ||
-              grupoId === grupoAdminId ||
-              !grupoCliente
-            ) {
-              continue;
-            }
-
-            const remetente = mensagem.key.participant || "participante desconhecido";
-            void encaminharMensagemParaAdmin(
-              conn.sendMessage.bind(conn),
-              grupoAdminId,
-              `${grupoCliente.nome} — ${remetente}`,
-              mensagem,
-              "Mensagem recebida",
-            ).catch((error) => {
-              console.error("Erro inesperado ao copiar mensagem de cliente ao admin:", {
-                grupoId,
-                error: error?.message || error,
-              });
-            });
-          }
-        }
-
         const mek = m.messages[0];
         if (!mek.message) return;
         if (mek.key.fromMe) return;
@@ -277,14 +180,8 @@ async function connectToWhatsApp() {
             config.groupAdmin = groupId;
             console.log(`Grupo administrativo configurado: ${groupId}`);
             const gruposResolvidos = await resolverESalvarGruposClientes(conn);
-            gruposClientes.clear();
-            for (const grupo of gruposResolvidos) {
-              if (grupo.id !== grupoAdminId) {
-                gruposClientes.set(grupo.id, grupo);
-              }
-            }
             console.log(
-              `Grupos clientes configurados: ${gruposClientes.size}`,
+              `Grupos clientes configurados: ${gruposResolvidos.length}`,
             );
             return conn.sendMessage(groupId, {
               text: "*Conexão estabelecida com sucesso!*",
@@ -305,7 +202,6 @@ async function connectToWhatsApp() {
       if (connection === "close") {
         isConnected = false;
         grupoAdminId = null;
-        gruposClientes.clear();
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
