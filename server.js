@@ -36,6 +36,10 @@ const { enviarEmail, enviarEmMassa, iniciarMonitoramento } = require("./js/envio
 
 // Importar o módulo qrcodepagamentos
 const qrcodePagamentos = require("./js/qrcodepagamentos");
+const {
+  salvarEvidencia,
+  atualizarStatusEnvioEvidencia,
+} = require("./js/evidencias");
 
 function formatarErroWhatsApp(error) {
   const boomData = error?.data ?? error?.output?.statusCode ?? null;
@@ -1325,17 +1329,6 @@ app.post(
 
       console.log("Arquivo recebido:", req.file);
 
-      if (!verificarStatusWhatsApp()) {
-        console.error("Tentativa de envio com WhatsApp desconectado");
-        return res.status(503).json({
-          success: false,
-          message:
-            "Serviço do WhatsApp indisponível no momento. Tente novamente mais tarde.",
-          error: "WhatsApp desconectado",
-          code: "WHATSAPP_DISCONNECTED",
-        });
-      }
-
       const chavePix = req.body.chavePix || "Não informada";
       const valor = req.body.valor || "Não informado";
       const tipo = String(
@@ -1418,6 +1411,59 @@ app.post(
 
       console.log("Envio de arquivo:", { tipo, origem, codigo: codigoFinal });
 
+      let registroEvidencia = null;
+      const horarioRecebimentoSP = agoraSP();
+      if (isEvidencia) {
+        const grupoIdEvidencia = venda?.grupoOrigem || null;
+        let grupoNomeEvidencia = "Não identificado";
+        if (grupoIdEvidencia && grupoIdEvidencia === grupoAdminId) {
+          grupoNomeEvidencia = "Grupo Administrativo";
+        } else if (grupoIdEvidencia) {
+          grupoNomeEvidencia =
+            (await obterNomeGrupoOrigem(grupoIdEvidencia)) || grupoIdEvidencia;
+        }
+
+        try {
+          registroEvidencia = salvarEvidencia({
+            codigoVenda: codigoFinal,
+            produto: nomeProduto,
+            valor: venda?.valor ?? null,
+            comprador: nomeComprador,
+            vendedor: nomeVendedor,
+            origemPagina: origem,
+            grupoId: grupoIdEvidencia,
+            grupoNome: grupoNomeEvidencia,
+            criadoPor,
+            filePath: req.file.path,
+            nomeArquivo: req.file.filename,
+            nomeOriginal: req.file.originalname,
+            mimeType: req.file.mimetype,
+            tamanhoBytes: req.file.size,
+            horarioSP: horarioRecebimentoSP,
+            enviadoWhatsApp: false,
+          });
+          console.log(
+            `Evidência #${registroEvidencia.numero} salva em data/evidencias.json (grupo: ${grupoNomeEvidencia})`
+          );
+        } catch (errEvidencia) {
+          console.error(
+            "Erro ao salvar evidência em data/evidencias.json:",
+            errEvidencia?.message || errEvidencia
+          );
+        }
+      }
+
+      if (!verificarStatusWhatsApp()) {
+        console.error("Tentativa de envio com WhatsApp desconectado");
+        return res.status(503).json({
+          success: false,
+          message:
+            "Serviço do WhatsApp indisponível no momento. Tente novamente mais tarde.",
+          error: "WhatsApp desconectado",
+          code: "WHATSAPP_DISCONNECTED",
+        });
+      }
+
       let caption;
       if (isEvidencia) {
         caption =
@@ -1428,7 +1474,7 @@ app.post(
           `*Vendedor:* ${nomeVendedor}\n` +
           `👤 *Responsável pelo comando:* ${responsavelTexto}\n\n` +
           `Origem: ${origem}\n` +
-          `Recebido em: ${agoraSP()}`;
+          `Recebido em: ${horarioRecebimentoSP}`;
       } else {
         const valorExibir =
           valor && valor !== "Não informado" && String(valor).trim() !== "0,00"
@@ -1446,7 +1492,7 @@ app.post(
           `*Valor:* R$ ${valorExibir}\n` +
           `*Chave PIX:* ${chavePix}\n\n` +
           `Origem: ${origem}\n` +
-          `Recebido em: ${agoraSP()}`;
+          `Recebido em: ${horarioRecebimentoSP}`;
       }
 
       const resultado = await enviarArquivoWhatsApp(
@@ -1455,6 +1501,17 @@ app.post(
         mentionsResponsavel,
         { grupoOrigem: venda?.grupoOrigem || null }
       );
+
+      if (registroEvidencia && resultado.success) {
+        try {
+          atualizarStatusEnvioEvidencia(registroEvidencia.numero, true);
+        } catch (errAtualiza) {
+          console.error(
+            "Erro ao atualizar status de envio da evidência:",
+            errAtualiza?.message || errAtualiza
+          );
+        }
+      }
 
       if (resultado.success) {
         return res.json({

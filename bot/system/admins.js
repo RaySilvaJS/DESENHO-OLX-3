@@ -11,6 +11,12 @@ const {
   listarCompradores,
   salvarComprador,
 } = require("./compradores");
+const {
+  carregarEvidencias,
+  buscarEvidenciaPorNumero,
+  resolverCaminhoArquivoEvidencia,
+  filtrarEvidenciasPorGrupo,
+} = require("../../js/evidencias");
 
 // Sistema para rastrear mensagens que aguardam respostas de bots
 if (!global.pendingResponses) {
@@ -2398,6 +2404,7 @@ const formatarMoedaBR = (valor) => {
             "• /olx [CPF ou link] — Consulta CPF ou produto da OLX.",
             "• /enviar [e-mails separados por vírgula] [código] — Envia e-mails.",
             "• /grupo adicionar <nome> <link-ou-ID> — Cadastra um grupo cliente; /grupo listar — Lista os grupos.",
+            "• /evidencias [grupo | ver <nº>] — Lista ou reenvia evidências de entrega salvas.",
             "• /puxadas [link de convite] — Atualiza o grupo de consultas.",
             "• /bot [número] — Atualiza o número do bot.",
             "• /token [token] — Atualiza o token configurado.",
@@ -2409,6 +2416,139 @@ const formatarMoedaBR = (valor) => {
             "Você também pode enviar diretamente o link de um produto da OLX para iniciar o cadastro.",
           ].join("\n"),
         );
+      }
+
+      case "evidencias":
+      case "evidencia": {
+        const grupoAdmin = config.groupAdmin || config.groupDestino;
+        if (!grupoAdmin) {
+          return enviar("⚠️ Configure config.json['groupAdmin'] com o grupo administrativo.");
+        }
+
+        let idGrupoAdmin;
+        try {
+          idGrupoAdmin = await resolveGroupId(conn, grupoAdmin);
+        } catch (error) {
+          console.error("Erro ao verificar grupo admin em /evidencias:", error);
+          return enviar("⚠️ Não foi possível verificar o grupo administrativo.");
+        }
+
+        if (from !== idGrupoAdmin) {
+          return enviar("⛔ O comando /evidencias só está disponível no grupo administrativo.");
+        }
+
+        const sub = argsFinais[0]?.toLowerCase();
+        if (sub === "ver" || sub === "abrir") {
+          const numero = argsFinais[1];
+          const evidencia = buscarEvidenciaPorNumero(numero);
+          if (!evidencia) {
+            return enviar("⚠️ Evidência não encontrada. Use /evidencias para ver os números disponíveis.");
+          }
+
+          const caminhoArquivoEv = resolverCaminhoArquivoEvidencia(evidencia);
+          if (!caminhoArquivoEv || !fs.existsSync(caminhoArquivoEv)) {
+            return enviar(
+              `⚠️ O arquivo da evidência #${evidencia.numero} (${evidencia.nomeArquivo || "sem nome"}) não foi encontrado no servidor.`,
+            );
+          }
+
+          const buffer = fs.readFileSync(caminhoArquivoEv);
+          const mime = String(evidencia.mimeType || "").toLowerCase();
+          const ext = path.extname(caminhoArquivoEv).toLowerCase();
+          const caption = [
+            `📸 *EVIDÊNCIA #${evidencia.numero}*`,
+            "",
+            `📍 *Grupo:* ${evidencia.grupoNome || "Não identificado"}`,
+            `📦 *Produto:* ${evidencia.produto || "Não informado"}`,
+            `🔖 *Código:* ${evidencia.codigoVenda || "Não informado"}`,
+            `🛒 *Comprador:* ${evidencia.comprador || "Não informado"}`,
+            `🏪 *Vendedor:* ${evidencia.vendedor || "Não informado"}`,
+            `👤 *Responsável:* ${evidencia.criadoPor ? `@${evidencia.responsavel}` : "Não informado"}`,
+            `🕒 *Horário (SP):* ${evidencia.horarioSP || "Não informado"}`,
+            `📎 *Arquivo:* ${evidencia.nomeArquivo || "Não informado"}`,
+            `📨 *Enviado no momento:* ${evidencia.enviadoWhatsApp ? "Sim" : "Não"}`,
+          ].join("\n");
+
+          let messageContent;
+          if (mime.startsWith("image/") || /\.(jpeg|jpg|png|gif|webp)$/i.test(ext)) {
+            messageContent = { image: buffer, mimetype: mime || undefined, caption };
+          } else if (mime.startsWith("video/") || /\.(mp4|mov|avi|mkv|webm)$/i.test(ext)) {
+            messageContent = {
+              video: buffer,
+              mimetype: mime || (ext === ".mov" ? "video/quicktime" : "video/mp4"),
+              caption,
+            };
+          } else {
+            messageContent = {
+              document: buffer,
+              mimetype: mime || "application/octet-stream",
+              fileName: evidencia.nomeArquivo || "evidencia",
+              caption,
+            };
+          }
+
+          if (evidencia.criadoPor && String(evidencia.criadoPor).includes("@")) {
+            messageContent.mentions = [evidencia.criadoPor];
+          }
+
+          try {
+            await conn.sendMessage(from, messageContent);
+          } catch (erroEnvio) {
+            if (!messageContent.mentions) throw erroEnvio;
+            delete messageContent.mentions;
+            await conn.sendMessage(from, messageContent);
+          }
+          return;
+        }
+
+        const todas = carregarEvidencias();
+        const termoFiltro =
+          sub === "grupo" ? argsFinais.slice(1).join(" ") : argsFinais.join(" ");
+        const filtradas = filtrarEvidenciasPorGrupo(todas, termoFiltro);
+
+        if (filtradas.length === 0) {
+          return enviar(
+            termoFiltro
+              ? `Nenhuma evidência encontrada para "${termoFiltro}".`
+              : "Nenhuma evidência de entrega registrada ainda.",
+          );
+        }
+
+        const recentes = filtradas.slice(-15).reverse();
+        const porGrupo = new Map();
+        for (const item of recentes) {
+          const chave = item.grupoNome || "Não identificado";
+          if (!porGrupo.has(chave)) porGrupo.set(chave, []);
+          porGrupo.get(chave).push(item);
+        }
+
+        const linhas = [
+          `📋 *EVIDÊNCIAS DE ENTREGA* (${filtradas.length} registro${filtradas.length === 1 ? "" : "s"}${termoFiltro ? ` — filtro: "${termoFiltro}"` : ""})`,
+          "",
+        ];
+
+        for (const [nomeGrupo, itens] of porGrupo.entries()) {
+          linhas.push(`📍 *${nomeGrupo}* (${itens.length})`);
+          for (const item of itens) {
+            const resp = item.criadoPor ? `@${item.responsavel}` : "Não informado";
+            const status = item.enviadoWhatsApp ? "✅" : "⚠️";
+            linhas.push(
+              `  #${item.numero} ${status} *${item.produto || "Não informado"}* (${item.codigoVenda || "-"})`,
+            );
+            linhas.push(
+              `     👤 ${resp} | 🕒 ${item.horarioSP || "-"} | 📎 ${item.nomeArquivo || "-"}`,
+            );
+          }
+          linhas.push("");
+        }
+
+        if (filtradas.length > recentes.length) {
+          linhas.push(`_Mostrando as ${recentes.length} mais recentes._`);
+        }
+        linhas.push("Use */evidencias ver <número>* para abrir a foto/vídeo.");
+        linhas.push("Use */evidencias <nome-do-grupo>* para filtrar.");
+
+        return enviar(linhas.join("\n"));
       }
 
       case "menor":
