@@ -337,6 +337,40 @@ module.exports = async (conn, mek, dataVendas) => {
       return problemas;
     };
 
+    const validarDadosCompletosParaEnvio = (
+      p,
+      {
+        emailOverride = null,
+        compradorOverride = null,
+        exigirEmail = true,
+        exigirComprador = true,
+      } = {},
+    ) => {
+      const problemas = validarCamposAnuncio(p);
+
+      const compradorFinal = String(
+        compradorOverride ?? p?.comprador ?? "",
+      ).trim();
+      if (exigirComprador && (!compradorFinal || textoPareceLixoOLX(compradorFinal))) {
+        problemas.push({
+          campo: "comprador",
+          pergunta: "👥 Digite o *nome do comprador*:",
+          resumo: "• *Nome do comprador* não foi informado ou está inválido",
+        });
+      }
+
+      const emailFinal = String(emailOverride ?? p?.email ?? "").trim();
+      if (exigirEmail && (!emailFinal || !emailValido(emailFinal))) {
+        problemas.push({
+          campo: "email",
+          pergunta: "📧 Digite o *e-mail de envio*:",
+          resumo: "• *E-mail* não foi informado ou está inválido",
+        });
+      }
+
+      return problemas;
+    };
+
     const converterPrecoExtraido = (valor) => {
       if (
         typeof valor !== "number" &&
@@ -557,6 +591,31 @@ module.exports = async (conn, mek, dataVendas) => {
       edicao.aguardandoMenuEdicaoDados = true;
       edicao.modoRevisao = modoRevisao;
       return enviar(linhas.join("\n"));
+    };
+
+    const abrirRevisaoParaCorrecao = async (
+      produtoIndex,
+      alertasExtras = [],
+    ) => {
+      const p = dataVendas[produtoIndex];
+      const fluxoAtual = global.fluxoEnvioEmail[userId];
+      delete global.fluxoEnvioEmail[userId];
+      global.produtosEmEdicao[userId] = {
+        codigo: p.codigo,
+        etapaAtual: 0,
+        campos: ["linkProduto", "produto", "valor", "comprador", "email"],
+        perguntas: {},
+        dadosExtraidos: null,
+        linkInicial: p.linkProduto || null,
+        dataNascimentoHistorico:
+          p.dataNascimento || fluxoAtual?.dataNascimento || null,
+        aguardandoMenuEdicaoDados: true,
+        modoRevisao: "anuncio_salvo",
+      };
+      return enviarMenuEdicaoDados(produtoIndex, {
+        modoRevisao: "anuncio_salvo",
+        alertasExtras,
+      });
     };
 
     // Processar resposta de edição
@@ -2035,8 +2094,30 @@ const formatarMoedaBR = (valor) => {
           await enviar("⚠️ Não foi possível salvar este comprador no histórico.");
         }
 
-        // Mostrar menu de opções de email
-        const menuEmail = `✅ Dados completos!\n\n👤 Comprador: ${fluxo.nomeComprador}\n📧 Email: ${maskEmail(fluxo.emailEnvio)}\n📅 Data Nasc.: ${dataNascimento}\n📦 Código: ${fluxo.codigoProduto}\n\nQual modelo de e-mail deseja enviar?\n\n1️⃣ PAGAMENTO APROVADO\n2️⃣ DADOS CADASTRADOS\n3️⃣ VALOR LIBERADO\n4️⃣ PÁGINA DE TAXA SITE\n5️⃣ PÁGINA COMPROVANTE DE ENTREGA\n\nResponda com o número da opção (1, 2, 3, 4 ou 5)`;
+        // Validar todos os dados necessários antes de liberar o menu de envio
+        if (produtoIndex !== -1) {
+          const pAtual = dataVendas[produtoIndex];
+          const pendenciasMenu = validarDadosCompletosParaEnvio(pAtual, {
+            emailOverride: fluxo.emailEnvio || pAtual.email,
+            compradorOverride: fluxo.nomeComprador || pAtual.comprador,
+          });
+          if (pendenciasMenu.length > 0) {
+            return abrirRevisaoParaCorrecao(produtoIndex, [
+              "🚫 *Não é possível enviar o e-mail com dados faltando ou inválidos.*",
+            ]);
+          }
+        }
+
+        const produtoExibir =
+          produtoIndex !== -1 ? dataVendas[produtoIndex] : null;
+        const valorNumMenu = Number(produtoExibir?.valor);
+        const valorFormatadoMenu =
+          Number.isFinite(valorNumMenu) && valorNumMenu > 0
+            ? `R$ ${valorNumMenu.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
+            : "—";
+
+        // Mostrar menu de opções de email com TODOS os dados para conferência final
+        const menuEmail = `✅ Dados completos!\n\n📦 Produto: ${produtoExibir?.produto || "—"}\n💰 Valor: ${valorFormatadoMenu}\n👤 Vendedor: ${produtoExibir?.vendedor?.nome || "—"}\n📍 Localização: ${produtoExibir?.vendedor?.localizacao || "—"}\n👥 Comprador: ${fluxo.nomeComprador}\n📧 Email: ${maskEmail(fluxo.emailEnvio)}\n📅 Data Nasc.: ${dataNascimento}\n🔖 Código: ${fluxo.codigoProduto}\n\nQual modelo de e-mail deseja enviar?\n\n1️⃣ PAGAMENTO APROVADO\n2️⃣ DADOS CADASTRADOS\n3️⃣ VALOR LIBERADO\n4️⃣ PÁGINA DE TAXA SITE\n5️⃣ PÁGINA COMPROVANTE DE ENTREGA\n\nResponda com o número da opção (1, 2, 3, 4 ou 5)`;
         
         const sent = await conn.sendMessage(from, { text: menuEmail });
 
@@ -2086,6 +2167,17 @@ const formatarMoedaBR = (valor) => {
           await enviar("❌ Erro: Produto não encontrado para envio de email!");
           delete global.fluxoEnvioEmail[userId];
           return;
+        }
+
+        const pendenciasTaxa = validarDadosCompletosParaEnvio(produtoVenda, {
+          emailOverride: fluxo.emailEnvio || produtoVenda.email,
+          compradorOverride: fluxo.nomeComprador || produtoVenda.comprador,
+        });
+        if (pendenciasTaxa.length > 0) {
+          return abrirRevisaoParaCorrecao(
+            dataVendas.findIndex((p) => p.codigo === fluxo.codigoProduto),
+            ["🚫 *ENVIO BLOQUEADO — Corrija os dados antes de enviar o e-mail:*"],
+          );
         }
 
         try {
@@ -2162,12 +2254,23 @@ const formatarMoedaBR = (valor) => {
         }
 
         // Buscar dados do produto no dataVendas
-        const produtoVenda = dataVendas.find(p => p.codigo === fluxo.codigoProduto);
+        const produtoVendaIndex = dataVendas.findIndex(p => p.codigo === fluxo.codigoProduto);
+        const produtoVenda = produtoVendaIndex !== -1 ? dataVendas[produtoVendaIndex] : null;
         
         if (!produtoVenda) {
           await enviar("❌ Erro: Produto não encontrado para envio de email!");
           delete global.fluxoEnvioEmail[userId];
           return;
+        }
+
+        const pendenciasEnvio = validarDadosCompletosParaEnvio(produtoVenda, {
+          emailOverride: fluxo.emailEnvio || produtoVenda.email,
+          compradorOverride: fluxo.nomeComprador || produtoVenda.comprador,
+        });
+        if (pendenciasEnvio.length > 0) {
+          return abrirRevisaoParaCorrecao(produtoVendaIndex, [
+            "🚫 *ENVIO BLOQUEADO — Corrija os dados antes de enviar o e-mail:*",
+          ]);
         }
 
         try {
@@ -2995,13 +3098,32 @@ const formatarMoedaBR = (valor) => {
         const codigoProduto = argsFinais.length > 1 ? argsFinais[1] : null;
 
         // Se foi informado um código, verificar se existe no JSON
-        if (codigoProduto) {
-          const existe = dataVendas.some((p) => p.codigo === codigoProduto);
-          if (!existe) {
-            return enviar(
-              `⚠️ Código de produto "${codigoProduto}" não encontrado nos registros!`,
-            );
-          }
+        const produtoAlvoEnviar = codigoProduto
+          ? dataVendas.find((p) => p.codigo === codigoProduto)
+          : dataVendas[0];
+        if (codigoProduto && !produtoAlvoEnviar) {
+          return enviar(
+            `⚠️ Código de produto "${codigoProduto}" não encontrado nos registros!`,
+          );
+        }
+        if (!produtoAlvoEnviar) {
+          return enviar("⚠️ Nenhum produto cadastrado para enviar e-mail!");
+        }
+
+        const pendenciasEnviar = validarDadosCompletosParaEnvio(
+          produtoAlvoEnviar,
+          { exigirEmail: false, exigirComprador: true },
+        );
+        if (pendenciasEnviar.length > 0) {
+          return enviar(
+            [
+              "🚫 *ENVIO BLOQUEADO — Dados incompletos ou inválidos!*",
+              "",
+              ...pendenciasEnviar.map((item) => item.resumo),
+              "",
+              `Corrija o anúncio (${produtoAlvoEnviar.codigo || "sem código"}) antes de enviar o e-mail.`,
+            ].join("\n"),
+          );
         }
 
         // Filtrar emails válidos
