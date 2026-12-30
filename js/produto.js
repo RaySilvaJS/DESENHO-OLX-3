@@ -68,19 +68,23 @@ async function extrairDadosProdutoOLX(url) {
                 ? produto.offers[0]
                 : produto.offers || {};
 
+            const tituloInvalido = (texto) =>
+                !texto ||
+                /manage your data|how your data is used|asks for your consent|use your personal data|consent to use|privacy policy|cookie policy|cookie settings|accept all cookies|gerenciar dados|pol[ií]tica de privacidade|pol[ií]tica de cookies|seus dados pessoais|access denied|acesso negado|attention required|sorry, you have been blocked/i.test(texto);
+
             // TÍTULO
             const tituloHTML = [
                 ...document.querySelectorAll("h1")
             ]
                 .filter(elemento => elemento.getClientRects().length)
                 .map(elemento => elemento.innerText.trim())
-                .find(titulo =>
-                    titulo &&
-                    !/manage your data|how your data is used/i.test(titulo)
-                );
+                .find(titulo => !tituloInvalido(titulo));
+
+            const tituloJSON =
+                typeof produto.name === "string" ? produto.name.trim() : "";
 
             const titulo =
-                produto.name ||
+                (!tituloInvalido(tituloJSON) ? tituloJSON : "") ||
                 tituloHTML ||
                 "Não encontrado";
 
@@ -178,15 +182,6 @@ async function extrairDadosProdutoOLX(url) {
                 dataExtracao: new Date().toISOString()
             };
         });
-
-        if (
-            !dados.titulo ||
-            dados.titulo === "Não encontrado"
-        ) {
-            throw new Error(
-                "Não foi possível identificar o título do anúncio."
-            );
-        }
 
         return {
             sucesso: true,

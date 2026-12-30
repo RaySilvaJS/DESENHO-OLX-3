@@ -260,6 +260,15 @@ module.exports = async (conn, mek, dataVendas) => {
       return obj;
     };
 
+    const textoPareceLixoOLX = (valor) => {
+      if (typeof valor !== "string") return false;
+      const texto = valor.trim();
+      if (!texto) return false;
+      return /asks for your consent|use your personal data|consent to use|manage your data|how your data is used|cookie settings|cookie policy|privacy policy|accept all cookies|pol[ií]tica de privacidade|pol[ií]tica de cookies|seus dados pessoais|gerenciar dados|access denied|acesso negado|attention required|sorry, you have been blocked|cloudflare ray id|p[aá]gina n[aã]o encontrada/i.test(
+        texto,
+      );
+    };
+
     const valorExtraidoValido = (valor) => {
       if (typeof valor !== "string") return false;
 
@@ -271,8 +280,61 @@ module.exports = async (conn, mek, dataVendas) => {
 
       return (
         texto !== "" &&
-        !ePlaceholder
+        !ePlaceholder &&
+        !textoPareceLixoOLX(texto)
       );
+    };
+
+    const validarCamposAnuncio = (p) => {
+      const problemas = [];
+      const titulo = typeof p?.produto === "string" ? p.produto.trim() : "";
+      if (!titulo || !valorExtraidoValido(titulo) || titulo.length < 3) {
+        problemas.push({
+          campo: "produto",
+          pergunta: "📦 Digite o *nome correto do produto*:",
+          resumo: textoPareceLixoOLX(titulo)
+            ? `• *Nome do produto* parece aviso de privacidade/erro da OLX`
+            : `• *Nome do produto* não foi encontrado ou está inválido`,
+        });
+      }
+
+      const valorNum = Number(p?.valor);
+      if (!Number.isFinite(valorNum) || valorNum <= 0) {
+        problemas.push({
+          campo: "valor",
+          pergunta: "💰 Digite o *valor correto do produto* (ex: 150 ou 1.500,00):",
+          resumo: "• *Valor* está zerado ou não foi encontrado",
+        });
+      }
+
+      const vendedorNome =
+        typeof p?.vendedor?.nome === "string" ? p.vendedor.nome.trim() : "";
+      if (
+        !vendedorNome ||
+        !valorExtraidoValido(vendedorNome) ||
+        vendedorNome.length < 2 ||
+        /sobre o anunciante|conta verificada|ver perfil/i.test(vendedorNome)
+      ) {
+        problemas.push({
+          campo: "vendedor.nome",
+          pergunta: "👤 Digite o *nome correto do vendedor*:",
+          resumo: "• *Nome do vendedor* não foi encontrado ou está inválido",
+        });
+      }
+
+      const localizacao =
+        typeof p?.vendedor?.localizacao === "string"
+          ? p.vendedor.localizacao.trim()
+          : "";
+      if (!localizacao || !valorExtraidoValido(localizacao) || localizacao.length < 4) {
+        problemas.push({
+          campo: "vendedor.localizacao",
+          pergunta: "📍 Digite a *localização/endereço correto*:",
+          resumo: "• *Localização* não foi encontrada ou está inválida",
+        });
+      }
+
+      return problemas;
     };
 
     const converterPrecoExtraido = (valor) => {
@@ -448,28 +510,52 @@ module.exports = async (conn, mek, dataVendas) => {
       return enviar("Qual a data de nascimento do comprador?");
     };
 
-    // Monta e envia o menu de revisão dos dados salvos
-    const enviarMenuEdicaoDados = async (produtoIndex) => {
+    // Monta e envia o menu de revisão dos dados salvos ou recém-extraídos
+    const enviarMenuEdicaoDados = async (produtoIndex, opcoes = {}) => {
       const p = dataVendas[produtoIndex];
       const edicao = global.produtosEmEdicao[userId];
       const precoSalvo = Number(p.valor);
       const emailMascarado = p.email ? maskEmail(p.email) : "—";
+      const modoRevisao = opcoes.modoRevisao || edicao.modoRevisao || "anuncio_salvo";
+      const problemas = validarCamposAnuncio(p);
+      const camposComErro = new Set(problemas.map((item) => item.campo));
+      const alertasExtras = Array.isArray(opcoes.alertasExtras)
+        ? opcoes.alertasExtras
+        : [];
 
-      const linhas = [
-        `📋 *Dados salvos do anúncio:*`,
+      const linhas = [];
+      if (problemas.length > 0 || alertasExtras.length > 0) {
+        linhas.push(`⚠️ *ATENÇÃO — Confira os dados antes de continuar!*`);
+        for (const item of problemas) {
+          linhas.push(item.resumo);
+        }
+        for (const alerta of alertasExtras) {
+          linhas.push(alerta);
+        }
+        linhas.push(``);
+      }
+
+      const tituloMenu =
+        modoRevisao === "novo_extracao"
+          ? `📋 *Confira os dados extraídos do anúncio:*`
+          : `📋 *Dados salvos do anúncio:*`;
+
+      linhas.push(
+        tituloMenu,
         ``,
-        `1️⃣ 📦 Produto: ${p.produto || "—"}`,
-        `2️⃣ 💰 Valor: ${Number.isFinite(precoSalvo) && precoSalvo > 0 ? `R$ ${precoSalvo.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}` : "—"}`,
-        `3️⃣ 👤 Vendedor: ${p.vendedor?.nome || "—"}`,
-        `4️⃣ 📍 Localização: ${p.vendedor?.localizacao || "—"}`,
+        `1️⃣ 📦 Produto: ${p.produto && !camposComErro.has("produto") ? p.produto : "⚠️ — (corrija)"}`,
+        `2️⃣ 💰 Valor: ${Number.isFinite(precoSalvo) && precoSalvo > 0 ? `R$ ${precoSalvo.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}` : "⚠️ R$ 0,00 (corrija)"}`,
+        `3️⃣ 👤 Vendedor: ${p.vendedor?.nome && !camposComErro.has("vendedor.nome") ? p.vendedor.nome : "⚠️ — (corrija)"}`,
+        `4️⃣ 📍 Localização: ${p.vendedor?.localizacao && !camposComErro.has("vendedor.localizacao") ? p.vendedor.localizacao : "⚠️ — (corrija)"}`,
         `5️⃣ 👥 Comprador: ${p.comprador || "—"}`,
         `6️⃣ 📧 E-mail: ${emailMascarado}`,
         ``,
-        `✏️ Digite o *número* do campo que deseja editar`,
+        `✏️ Digite o *número* do campo que deseja trocar/corrigir`,
         `✅ ou *0* para confirmar e continuar`,
-      ];
+      );
 
       edicao.aguardandoMenuEdicaoDados = true;
+      edicao.modoRevisao = modoRevisao;
       return enviar(linhas.join("\n"));
     };
 
@@ -492,11 +578,13 @@ module.exports = async (conn, mek, dataVendas) => {
             if (campo === "valor") {
               const num = converterPrecoExtraido(resposta.trim());
               if (!Number.isFinite(num) || num <= 0) {
+                edicao.campoMenuEmEdicao = campo;
                 return enviar("❌ Valor inválido. Digite apenas o número (ex: 150 ou 1.500,00):");
               }
               dataVendas[produtoIndex].valor = num;
             } else if (campo === "email") {
               if (!emailValido(resposta.trim())) {
+                edicao.campoMenuEmEdicao = campo;
                 return enviar("❌ E-mail inválido. Tente novamente:");
               }
               dataVendas[produtoIndex].email = resposta.trim();
@@ -504,6 +592,7 @@ module.exports = async (conn, mek, dataVendas) => {
             } else if (campo === "comprador") {
               const nomeFormatado = formatarNome(resposta.trim());
               if (!nomeFormatado) {
+                edicao.campoMenuEmEdicao = campo;
                 return enviar("❌ Nome inválido. Tente novamente:");
               }
               dataVendas[produtoIndex].comprador = nomeFormatado;
@@ -516,19 +605,33 @@ module.exports = async (conn, mek, dataVendas) => {
                 edicao.dataNascimentoHistorico = compradorHist?.dataNascimento;
               } catch (_) {}
             } else if (campo === "vendedor.nome") {
+              if (!resposta.trim() || textoPareceLixoOLX(resposta.trim())) {
+                edicao.campoMenuEmEdicao = campo;
+                return enviar("❌ Nome do vendedor inválido. Digite novamente:");
+              }
               dataVendas[produtoIndex].vendedor = dataVendas[produtoIndex].vendedor || {};
               dataVendas[produtoIndex].vendedor.nome = resposta.trim();
             } else if (campo === "vendedor.localizacao") {
+              if (!resposta.trim() || textoPareceLixoOLX(resposta.trim())) {
+                edicao.campoMenuEmEdicao = campo;
+                return enviar("❌ Localização inválida. Digite novamente:");
+              }
               dataVendas[produtoIndex].vendedor = dataVendas[produtoIndex].vendedor || {};
               dataVendas[produtoIndex].vendedor.localizacao = resposta.trim();
             } else {
+              if (campo === "produto" && (!resposta.trim() || textoPareceLixoOLX(resposta.trim()) || resposta.trim().length < 3)) {
+                edicao.campoMenuEmEdicao = campo;
+                return enviar("❌ Nome do produto inválido. Digite novamente:");
+              }
               dataVendas[produtoIndex][campo] = resposta.trim();
             }
             salvarDados();
           }
 
           // Voltar ao menu
-          return enviarMenuEdicaoDados(produtoIndex);
+          return enviarMenuEdicaoDados(produtoIndex, {
+            modoRevisao: edicao.modoRevisao,
+          });
         }
 
         // Usuário escolheu uma opção do menu
@@ -543,16 +646,49 @@ module.exports = async (conn, mek, dataVendas) => {
         };
 
         if (opcao === "0") {
-          // Garantir que comprador e e-mail estejam preenchidos antes de seguir
+          const modoRevisaoAtual = edicao.modoRevisao || "anuncio_salvo";
+
+          // Primeiro: validar sempre os dados do anúncio (produto, valor, vendedor e localização)
           if (produtoIndex !== -1) {
             const p = dataVendas[produtoIndex];
-            if (!p.comprador || !String(p.comprador).trim()) {
+            const problemasAnuncio = validarCamposAnuncio(p);
+            if (problemasAnuncio.length > 0) {
+              const primeiro = problemasAnuncio[0];
+              edicao.campoMenuEmEdicao = primeiro.campo;
+              return enviar(
+                `⚠️ *Não é possível continuar com dados errados ou vazios!*\n${primeiro.resumo}\n\n${primeiro.pergunta}`,
+              );
+            }
+
+            // Se for nova extração e ainda não tiver comprador/e-mail, seguir para perguntá-los
+            const temComprador = Boolean(p.comprador && String(p.comprador).trim());
+            const temEmail = Boolean(p.email && emailValido(String(p.email).trim()));
+
+            if (modoRevisaoAtual === "novo_extracao" && (!temComprador || !temEmail)) {
+              delete edicao.aguardandoMenuEdicaoDados;
+              delete edicao.modoRevisao;
+              salvarDados();
+
+              const indiceComprador = edicao.campos.indexOf("comprador");
+              const indiceEmail = edicao.campos.indexOf("email");
+              if (!temComprador && indiceComprador !== -1) {
+                edicao.etapaAtual = indiceComprador;
+                return perguntarComprador(edicao);
+              }
+              if (!temEmail && indiceEmail !== -1) {
+                edicao.etapaAtual = indiceEmail;
+                return enviar(edicao.perguntas.email);
+              }
+            }
+
+            // Fluxo completo / anúncio salvo: exigir comprador e e-mail válidos
+            if (!temComprador) {
               edicao.campoMenuEmEdicao = "comprador";
               return enviar(
                 "⚠️ Falta informar o *nome do comprador*!\n\n👥 Digite o *nome do comprador*:",
               );
             }
-            if (!p.email || !emailValido(String(p.email).trim())) {
+            if (!temEmail) {
               edicao.campoMenuEmEdicao = "email";
               return enviar(
                 "⚠️ Falta informar o *e-mail de envio*!\n\n📧 Digite o *e-mail de envio*:",
@@ -562,6 +698,7 @@ module.exports = async (conn, mek, dataVendas) => {
 
           // Confirmar — sair do menu e prosseguir normalmente
           delete edicao.aguardandoMenuEdicaoDados;
+          delete edicao.modoRevisao;
 
           // Salvar contato atualizado no cache
           if (produtoIndex !== -1) {
@@ -761,19 +898,22 @@ module.exports = async (conn, mek, dataVendas) => {
           } else {
             // Armazenar dados extraídos
             edicao.dadosExtraidos = resultado.dados;
+            const alertasExtras = [];
 
-            // Coletar todos os dados preenchidos em um array
-            const camposPreenchidos = [];
-            const camposAusentes = [];
-
-            // Preencher campos automaticamente sem enviar mensagens individuais
-            if (valorExtraidoValido(resultado.dados.titulo)) {
-              dataVendas[produtoIndex].produto = resultado.dados.titulo;
-              camposPreenchidos.push(
-                `📦 Nome do produto: ${resultado.dados.titulo}`,
-              );
+            // Validar e preencher cada campo — nunca salvar texto suspeito/consentimento
+            const tituloBruto =
+              typeof resultado.dados.titulo === "string"
+                ? resultado.dados.titulo.trim()
+                : "";
+            if (valorExtraidoValido(tituloBruto) && tituloBruto.length >= 3) {
+              dataVendas[produtoIndex].produto = tituloBruto;
             } else {
-              camposAusentes.push("produto");
+              dataVendas[produtoIndex].produto = "";
+              if (tituloBruto && textoPareceLixoOLX(tituloBruto)) {
+                alertasExtras.push(
+                  `• Título ignorado por parecer aviso da OLX: "${tituloBruto.slice(0, 80)}"`,
+                );
+              }
             }
 
             const precoExtraido = converterPrecoExtraido(
@@ -781,73 +921,60 @@ module.exports = async (conn, mek, dataVendas) => {
             );
             if (Number.isFinite(precoExtraido) && precoExtraido > 0) {
               dataVendas[produtoIndex].valor = precoExtraido;
-              camposPreenchidos.push(
-                `💰 Valor do produto: R$ ${resultado.dados.preco}`,
-              );
             } else {
-              camposAusentes.push("valor");
+              dataVendas[produtoIndex].valor = 0;
             }
 
             // Processar todas as imagens
             if (resultado.dados.imagens && resultado.dados.imagens.length > 0) {
-              // Converter o campo imagem para um array
               dataVendas[produtoIndex].imagem = resultado.dados.imagens.filter(
                 (img) => img.startsWith("https://img.olx.com.br/"),
               );
-
-              // camposPreenchidos.push(
-              //   `🖼️ Campo imagem já está preenchido com ${dataVendas[produtoIndex].imagem.length} imagem(ns).`,
-              // );
             }
 
-            if (valorExtraidoValido(resultado.dados.nomeDono)) {
-              dataVendas[produtoIndex].vendedor.nome = resultado.dados.nomeDono;
-              camposPreenchidos.push(
-                `👤 Nome do vendedor: ${resultado.dados.nomeDono}`,
-              );
+            const nomeDonoBruto =
+              typeof resultado.dados.nomeDono === "string"
+                ? resultado.dados.nomeDono.trim()
+                : "";
+            if (
+              valorExtraidoValido(nomeDonoBruto) &&
+              nomeDonoBruto.length >= 2 &&
+              !/sobre o anunciante|conta verificada|ver perfil/i.test(nomeDonoBruto)
+            ) {
+              dataVendas[produtoIndex].vendedor =
+                dataVendas[produtoIndex].vendedor || {};
+              dataVendas[produtoIndex].vendedor.nome = nomeDonoBruto;
             } else {
-              camposAusentes.push("vendedor.nome");
+              dataVendas[produtoIndex].vendedor =
+                dataVendas[produtoIndex].vendedor || {};
+              dataVendas[produtoIndex].vendedor.nome = "";
             }
 
-            if (valorExtraidoValido(resultado.dados.localizacao)) {
-              dataVendas[produtoIndex].vendedor.localizacao =
-                resultado.dados.localizacao;
-              camposPreenchidos.push(
-                `📍 Localização: ${resultado.dados.localizacao}`,
-              );
+            const localizacaoBruta =
+              typeof resultado.dados.localizacao === "string"
+                ? resultado.dados.localizacao.trim()
+                : "";
+            if (
+              valorExtraidoValido(localizacaoBruta) &&
+              localizacaoBruta.length >= 4
+            ) {
+              dataVendas[produtoIndex].vendedor =
+                dataVendas[produtoIndex].vendedor || {};
+              dataVendas[produtoIndex].vendedor.localizacao = localizacaoBruta;
             } else {
-              camposAusentes.push("vendedor.localizacao");
-            }
-
-            adicionarCamposAusentes(
-              edicao,
-              camposAusentes.filter(
-                (campo) =>
-                  campo === "vendedor.nome" ||
-                  campo === "vendedor.localizacao",
-              ),
-            );
-
-            if (camposAusentes.length > 0) {
-              const nomesCampos = {
-                produto: "produto",
-                valor: "valor",
-                "vendedor.nome": "nome do vendedor",
-                "vendedor.localizacao": "localização do vendedor",
-              };
-              camposPreenchidos.push(
-                `⚠️ Não encontrei ${camposAusentes
-                  .map((campo) => nomesCampos[campo])
-                  .join(", ")}. Vou pedir para você informar.`,
-              );
+              dataVendas[produtoIndex].vendedor =
+                dataVendas[produtoIndex].vendedor || {};
+              dataVendas[produtoIndex].vendedor.localizacao = "";
             }
 
             dataVendas[produtoIndex].plataforma = "OLX";
+            salvarDados();
 
-            // Enviar todos os campos preenchidos em uma única mensagem
-            if (camposPreenchidos.length > 0) {
-              await enviar(camposPreenchidos.join("\n"));
-            }
+            await enviarMenuEdicaoDados(produtoIndex, {
+              modoRevisao: "novo_extracao",
+              alertasExtras,
+            });
+            return;
           }
         } catch (error) {
           console.error("Erro ao processar link:", error);
