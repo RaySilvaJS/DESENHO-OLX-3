@@ -131,6 +131,9 @@ module.exports = async (conn, mek, dataVendas) => {
 
     // Função para mascarar email
     const maskEmail = (email) => {
+      if (typeof email !== "string" || !email.includes("@")) {
+        return email || "—";
+      }
       const [local, domain] = email.split('@');
       if (local.length <= 2) return email;
       const first = local[0];
@@ -420,10 +423,19 @@ module.exports = async (conn, mek, dataVendas) => {
       mekKeyOriginal,
     ) => {
       const produto = dataVendas[produtoIndex];
+      const emailAtual =
+        typeof produto?.email === "string" ? produto.email.trim() : "";
+      if (!emailValido(emailAtual)) {
+        delete global.produtosEmEdicao[userId];
+        return enviar(
+          "⚠️ E-mail de envio não informado ou inválido. Envie o anúncio novamente com /novo e preencha o campo 6️⃣ E-mail.",
+        );
+      }
+
       global.fluxoEnvioEmail[userId] = {
         etapa: 2,
         nomeComprador: produto.comprador,
-        emailEnvio: produto.email,
+        emailEnvio: emailAtual,
         codigoProduto: edicao.codigo,
         mekKeyOriginal,
       };
@@ -531,6 +543,23 @@ module.exports = async (conn, mek, dataVendas) => {
         };
 
         if (opcao === "0") {
+          // Garantir que comprador e e-mail estejam preenchidos antes de seguir
+          if (produtoIndex !== -1) {
+            const p = dataVendas[produtoIndex];
+            if (!p.comprador || !String(p.comprador).trim()) {
+              edicao.campoMenuEmEdicao = "comprador";
+              return enviar(
+                "⚠️ Falta informar o *nome do comprador*!\n\n👥 Digite o *nome do comprador*:",
+              );
+            }
+            if (!p.email || !emailValido(String(p.email).trim())) {
+              edicao.campoMenuEmEdicao = "email";
+              return enviar(
+                "⚠️ Falta informar o *e-mail de envio*!\n\n📧 Digite o *e-mail de envio*:",
+              );
+            }
+          }
+
           // Confirmar — sair do menu e prosseguir normalmente
           delete edicao.aguardandoMenuEdicaoDados;
 
