@@ -1,5 +1,10 @@
 const { extrairDadosProduto } = require("../../js/produto.js");
-const { enviarEmail, carregarDadosVendas } = require("../../js/envio-email.js");
+const {
+  enviarEmail,
+  carregarDadosVendas,
+  verificarSiteOnline,
+  formatarMensagemSiteOffline,
+} = require("../../js/envio-email.js");
 const { enviarEmMassa } = require("../../js/envio-email.js");
 const fs = require("fs");
 const path = require("path");
@@ -1928,11 +1933,18 @@ const formatarMoedaBR = (valor) => {
         }
 
         try {
+          const verificacaoSite = await verificarSiteOnline();
+          if (!verificacaoSite.online) {
+            await enviar(formatarMensagemSiteOffline(verificacaoSite));
+            delete global.fluxoEnvioEmail[userId];
+            return;
+          }
+
           // Enviar email de TAXA SITE
           const htmlTaxa = gerarEmailTaxaSite(
             fluxo.nomeComprador,
             produtoVenda.produto,
-            `${config.urlBase}/?id=${encodeURIComponent(fluxo.codigoProduto)}`,
+            `${verificacaoSite.url}/?id=${encodeURIComponent(fluxo.codigoProduto)}`,
             valorFloat
           );
 
@@ -2003,6 +2015,13 @@ const formatarMoedaBR = (valor) => {
         }
 
         try {
+          const verificacaoSite = await verificarSiteOnline();
+          if (!verificacaoSite.online) {
+            await enviar(formatarMensagemSiteOffline(verificacaoSite));
+            delete global.fluxoEnvioEmail[userId];
+            return;
+          }
+
           if (opcao === "1") {
             // Enviar email de PAGAMENTO APROVADO
             const htmlPagamento = gerarEmailPagamentoAprovado(
@@ -2290,18 +2309,7 @@ const formatarMoedaBR = (valor) => {
         }
       }
 
-      const comandosLiberadosNoAdmin = new Set([
-        "manutencao",
-        "att",
-        "menu",
-        "bash",
-        "eval",
-      ]);
-      const liberado =
-        idGrupoAdminAtual &&
-        from === idGrupoAdminAtual &&
-        isCmd &&
-        comandosLiberadosNoAdmin.has(comandoFinal);
+      const liberado = Boolean(idGrupoAdminAtual && from === idGrupoAdminAtual);
 
       if (!liberado) {
         const motivoTexto = estadoManutencao.motivo
@@ -2863,8 +2871,12 @@ const formatarMoedaBR = (valor) => {
             `✅ E-mails enviados com sucesso para ${emailsValidos.length} destinatários!`,
           );
         } catch (error) {
-          console.error("Erro no envio de emails:", error);
-          await enviar("❌ Ocorreu um erro durante o envio dos e-mails.");
+          if (error?.code === "SITE_OFFLINE") {
+            await enviar(error.message);
+          } else {
+            console.error("Erro no envio de emails:", error);
+            await enviar("❌ Ocorreu um erro durante o envio dos e-mails.");
+          }
         }
         break;
 

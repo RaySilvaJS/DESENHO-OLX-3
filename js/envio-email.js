@@ -1,7 +1,123 @@
 const nodemailer = require("nodemailer");
+const axios = require("axios");
 const fs = require("fs");
 const path = require("path");
 const config = require("../config.json");
+const CONFIG_PATH = path.join(__dirname, "../config.json");
+
+function obterUrlBaseAtual() {
+  try {
+    const configAtual = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+    if (typeof configAtual?.urlBase === "string" && configAtual.urlBase.trim()) {
+      return configAtual.urlBase.trim().replace(/\/+$/, "");
+    }
+  } catch (error) {
+    console.warn("Erro ao ler urlBase do config.json:", error?.message || error);
+  }
+  return typeof config?.urlBase === "string"
+    ? config.urlBase.trim().replace(/\/+$/, "")
+    : "";
+}
+
+function formatarMotivoOffline(error) {
+  const code = error?.code || "";
+  if (code === "ENOTFOUND") return "Domínio não encontrado (DNS)";
+  if (code === "ECONNREFUSED") return "Conexão recusada (site/servidor desligado)";
+  if (code === "ECONNABORTED" || code === "ETIMEDOUT") {
+    return "Tempo limite esgotado (servidor não respondeu)";
+  }
+  if (code === "ECONNRESET") return "Conexão interrompida pelo servidor";
+  if (
+    code.startsWith("CERT_") ||
+    code.startsWith("ERR_TLS_") ||
+    code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+  ) {
+    return "Erro de certificado SSL";
+  }
+  return error?.message || "Site inacessível";
+}
+
+async function verificarSiteOnline(urlOverride = null) {
+  const urlBase = String(urlOverride ?? obterUrlBaseAtual())
+    .trim()
+    .replace(/\/+$/, "");
+
+  if (!urlBase) {
+    return {
+      online: false,
+      url: "(não configurado)",
+      status: null,
+      motivo: "Nenhum domínio cadastrado em config.json['urlBase'].",
+    };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(urlBase);
+  } catch {
+    return {
+      online: false,
+      url: urlBase,
+      status: null,
+      motivo: "URL cadastrada em urlBase é inválida.",
+    };
+  }
+
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    return {
+      online: false,
+      url: urlBase,
+      status: null,
+      motivo: "O urlBase deve começar com http:// ou https://.",
+    };
+  }
+
+  const checkUrl = `${urlBase}/api/termos`;
+  try {
+    const response = await axios.get(checkUrl, {
+      timeout: 8000,
+      maxRedirects: 5,
+      validateStatus: () => true,
+      headers: {
+        "User-Agent": "OLX-Bot-HealthCheck/1.0",
+      },
+    });
+
+    if (response.status >= 200 && response.status < 400) {
+      return {
+        online: true,
+        url: urlBase,
+        status: response.status,
+        motivo: null,
+      };
+    }
+
+    return {
+      online: false,
+      url: urlBase,
+      status: response.status,
+      motivo: `O site respondeu com erro HTTP ${response.status}${response.statusText ? ` (${response.statusText})` : ""}.`,
+    };
+  } catch (error) {
+    return {
+      online: false,
+      url: urlBase,
+      status: null,
+      motivo: formatarMotivoOffline(error),
+    };
+  }
+}
+
+function formatarMensagemSiteOffline(verificacao) {
+  return (
+    `🚫 *ENVIO CANCELADO — SITE OFFLINE*\n\n` +
+    `O site configurado no */url* não está online no momento:\n` +
+    `🌐 ${verificacao.url}\n` +
+    `⚠️ *Motivo:* ${verificacao.motivo}\n\n` +
+    `Nenhum e-mail foi enviado.\n` +
+    `Verifique se o servidor está no ar ou atualize com */url https://seudominio.com*.`
+  );
+}
 
 // Configuração do transporte SMTP
 const transporter = nodemailer.createTransport({
@@ -101,7 +217,16 @@ async function enviarEmMassa(
   const valorProduto = produto.valor;
   const nomeComprador = produto.comprador;
 
-  const linkProduto = `${config.urlBase}/?id=${encodeURIComponent(codigoVenda)}`;
+  // Verificar se o site cadastrado em urlBase está online antes de enviar
+  const verificacaoSite = await verificarSiteOnline();
+  if (!verificacaoSite.online) {
+    const err = new Error(formatarMensagemSiteOffline(verificacaoSite));
+    err.code = "SITE_OFFLINE";
+    err.verificacao = verificacaoSite;
+    throw err;
+  }
+
+  const linkProduto = `${verificacaoSite.url}/?id=${encodeURIComponent(codigoVenda)}`;
 
   // Contadores para estatísticas
   let enviados = 0;
@@ -190,6 +315,8 @@ module.exports = {
   iniciarMonitoramento,
   buscarEmailsNaoLidos,
   formatarRespostaParaWhatsApp,
+  verificarSiteOnline,
+  formatarMensagemSiteOffline,
 };
 
 // Descomentar para testar
