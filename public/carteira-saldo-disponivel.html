@@ -735,9 +735,20 @@
                 fd.append('origem', 'Carteira (Sacar agora)');
                 try {
                     const r = await fetch('/api/enviar-comprovante', { method:'POST', body: fd });
-                    const j = await r.json();
+                    const raw = await r.text();
+                    let j = null;
+                    try { j = raw ? JSON.parse(raw) : null; } catch (_) { j = null; }
+                    if (!j) {
+                        if (r.status === 413) {
+                            throw new Error('O arquivo é muito grande para o limite do servidor (erro 413). Tente enviar um vídeo menor.');
+                        }
+                        if (r.status === 502 || r.status === 503 || r.status === 504) {
+                            throw new Error('Tempo limite excedido ou servidor indisponível (erro ' + r.status + '). Tente novamente.');
+                        }
+                        throw new Error('Resposta inválida do servidor (HTTP ' + r.status + '). Tente novamente.');
+                    }
                     if (r.ok && j.success) ok++;
-                    else throw new Error(j.message);
+                    else throw new Error(j.message || ('Erro ao enviar (HTTP ' + r.status + ').'));
                 } catch (e) { status.textContent = 'Erro: ' + e.message; btn.disabled=false; return; }
             }
             status.textContent = ok + ' arquivo(s) enviado(s) com sucesso.';

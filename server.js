@@ -249,19 +249,21 @@ const upload = multer({
   storage: storage,
   limits: { fileSize: 55 * 1024 * 1024 }, // 55MB limite (suporta vídeos até ~50MB)
   fileFilter: function (req, file, cb) {
-    const allowedExt = /\.(jpeg|jpg|png|pdf|mp4|mov)$/i;
+    const allowedExt = /\.(jpeg|jpg|png|webp|heic|heif|pdf|mp4|m4v|mov|webm|3gp|mkv)$/i;
     const allowedMime =
-      /^image\/(jpeg|jpg|png)$|^application\/pdf$|^video\/(mp4|quicktime)$/i;
+      /^image\/(jpeg|jpg|png|webp|heic|heif)$|^application\/pdf$|^video\/(mp4|x-m4v|quicktime|webm|3gpp|x-matroska)$|^application\/octet-stream$/i;
 
-    const extOk = allowedExt.test(path.extname(file.originalname).toLowerCase());
-    const mimeOk = allowedMime.test(file.mimetype);
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const mime = String(file.mimetype || "").toLowerCase();
+    const extOk = allowedExt.test(ext);
+    const mimeOk = allowedMime.test(mime);
 
     if (extOk && mimeOk) {
       return cb(null, true);
     }
     cb(
       new Error(
-        `Tipo de arquivo não permitido (${file.mimetype} / ${path.extname(file.originalname)}). Envie JPEG, PNG, PDF, MP4 ou MOV.`
+        `Tipo de arquivo não permitido (${file.mimetype} / ${path.extname(file.originalname)}). Envie JPEG, PNG, WEBP, HEIC, PDF, MP4, MOV, WEBM, 3GP ou MKV.`
       )
     );
   },
