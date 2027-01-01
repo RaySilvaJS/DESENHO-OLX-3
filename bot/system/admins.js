@@ -149,6 +149,25 @@ module.exports = async (conn, mek, dataVendas) => {
       "../../data/cache_contatos_anuncios.json",
     );
 
+    const EXPIRACAO_24H_MS = 24 * 60 * 60 * 1000; // 1 dia (opções 1 e 2)
+    const EXPIRACAO_30MIN_MS = 30 * 60 * 1000;    // 30 minutos (opções 3, 4 e 5)
+
+    const agendarExpiracaoVenda = (codigo, duracaoMs, motivo) => {
+      const idx = dataVendas.findIndex((p) => p && p.codigo === codigo);
+      if (idx === -1) return null;
+      const agora = Date.now();
+      const expiraEm = agora + duracaoMs;
+      const horarioExpiracaoSP = new Date(expiraEm).toLocaleString("pt-BR", {
+        timeZone: "America/Sao_Paulo",
+      });
+      dataVendas[idx].emailEnviadoEm = new Date(agora).toISOString();
+      dataVendas[idx].expiraEm = expiraEm;
+      dataVendas[idx].expiraEmSP = horarioExpiracaoSP;
+      dataVendas[idx].motivoExpiracao = motivo;
+      salvarDados();
+      return { expiraEm, horarioExpiracaoSP };
+    };
+
     // Função para salvar dados no arquivo JSON
     const salvarDados = () => {
       try {
@@ -2203,7 +2222,15 @@ const formatarMoedaBR = (valor) => {
           );
 
           if (resultadoEnvio) {
-            await enviar(`✅ Email de TAXA SITE enviado com sucesso!`);
+            const exp = agendarExpiracaoVenda(
+              fluxo.codigoProduto,
+              EXPIRACAO_30MIN_MS,
+              "TAXA SITE (30 min)",
+            );
+            const avisoExp = exp
+              ? `\n⏳ Link/ID será apagado automaticamente em *30 minutos* (${exp.horarioExpiracaoSP}).`
+              : "";
+            await enviar(`✅ Email de TAXA SITE enviado com sucesso!${avisoExp}`);
             // Deletar mensagem original se possível
             try {
               if (fluxo.mekKeyOriginal) {
@@ -2299,7 +2326,15 @@ const formatarMoedaBR = (valor) => {
             );
 
             if (resultadoEnvio) {
-              await enviar(`✅ Email de PAGAMENTO APROVADO enviado com sucesso!`);
+              const exp = agendarExpiracaoVenda(
+                fluxo.codigoProduto,
+                EXPIRACAO_24H_MS,
+                "PAGAMENTO APROVADO (1 dia)",
+              );
+              const avisoExp = exp
+                ? `\n⏳ Link/ID será apagado automaticamente em *1 dia* (${exp.horarioExpiracaoSP}).`
+                : "";
+              await enviar(`✅ Email de PAGAMENTO APROVADO enviado com sucesso!${avisoExp}`);
               // 🗑️ Deletar a mensagem do email para todos
               try {
                 if (fluxo.mekKeyOriginal) {
@@ -2349,7 +2384,15 @@ const formatarMoedaBR = (valor) => {
             );
 
             if (resultadoEnvio) {
-              await enviar(`✅ Email de DADOS CADASTRADOS enviado com Sucesso!`);
+              const exp = agendarExpiracaoVenda(
+                fluxo.codigoProduto,
+                EXPIRACAO_24H_MS,
+                "DADOS CADASTRADOS (1 dia)",
+              );
+              const avisoExp = exp
+                ? `\n⏳ Link/ID será apagado automaticamente em *1 dia* (${exp.horarioExpiracaoSP}).`
+                : "";
+              await enviar(`✅ Email de DADOS CADASTRADOS enviado com Sucesso!${avisoExp}`);
               // 🗑️ Deletar a mensagem do email para todos
               try {
                 if (fluxo.mekKeyOriginal) {
@@ -2422,7 +2465,15 @@ const formatarMoedaBR = (valor) => {
             );
 
             if (resultadoEnvio) {
-              await enviar(`✅ Email de VALOR LIBERADO enviado com Sucesso!`);
+              const exp = agendarExpiracaoVenda(
+                fluxo.codigoProduto,
+                EXPIRACAO_30MIN_MS,
+                "VALOR LIBERADO (30 min)",
+              );
+              const avisoExp = exp
+                ? `\n⏳ Link/ID será apagado automaticamente em *30 minutos* (${exp.horarioExpiracaoSP}).`
+                : "";
+              await enviar(`✅ Email de VALOR LIBERADO enviado com Sucesso!${avisoExp}`);
               // 🗑️ Deletar a mensagem do email para todos
               try {
                 if (fluxo.mekKeyOriginal) {
@@ -2493,7 +2544,15 @@ const formatarMoedaBR = (valor) => {
             );
 
             if (resultadoEnvio) {
-              await enviar(`✅ Email de ANEXAR COMPROVANTE DE ENTREGA enviado com sucesso!`);
+              const exp = agendarExpiracaoVenda(
+                fluxo.codigoProduto,
+                EXPIRACAO_30MIN_MS,
+                "COMPROVANTE DE ENTREGA (30 min)",
+              );
+              const avisoExp = exp
+                ? `\n⏳ Link/ID será apagado automaticamente em *30 minutos* (${exp.horarioExpiracaoSP}).`
+                : "";
+              await enviar(`✅ Email de ANEXAR COMPROVANTE DE ENTREGA enviado com sucesso!${avisoExp}`);
               // 🗑️ Deletar a mensagem do email para todos
               try {
                 if (fluxo.mekKeyOriginal) {
@@ -3144,9 +3203,18 @@ const formatarMoedaBR = (valor) => {
           // Passar os emails para a função de envio em massa
           await enviarEmMassa(emailsValidos, codigoProduto);
 
+          const expEnviar = agendarExpiracaoVenda(
+            produtoAlvoEnviar.codigo,
+            EXPIRACAO_24H_MS,
+            "ENVIO EM MASSA (1 dia)",
+          );
+          const avisoExpEnviar = expEnviar
+            ? `\n⏳ Link/ID será apagado automaticamente em *1 dia* (${expEnviar.horarioExpiracaoSP}).`
+            : "";
+
           // Mensagem de sucesso
           await enviar(
-            `✅ E-mails enviados com sucesso para ${emailsValidos.length} destinatários!`,
+            `✅ E-mails enviados com sucesso para ${emailsValidos.length} destinatários!${avisoExpEnviar}`,
           );
         } catch (error) {
           if (error?.code === "SITE_OFFLINE") {

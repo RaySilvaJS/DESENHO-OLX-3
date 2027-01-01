@@ -6,6 +6,7 @@ let grupoAdminId = null;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
 let isConnecting = false;
+let dataVendasEmMemoria = null;
 
 const FALLBACK_WA_VERSION = [2, 3000, 1056616254];
 
@@ -138,6 +139,7 @@ async function connectToWhatsApp() {
     const dataVendas = JSON.parse(
       fs.readFileSync(path.join(__dirname, "data", "vendas.json"), "utf8")
     );
+    dataVendasEmMemoria = dataVendas;
 
     conn.ev.on("messages.upsert", async (m) => {
       try {
@@ -313,6 +315,78 @@ function carregarVendasAutorizadas() {
   }
 }
 
+function vendaEstaExpirada(registro, agora = Date.now()) {
+  if (!registro || registro.expiraEm === undefined || registro.expiraEm === null) {
+    return false;
+  }
+  const limite = Number(registro.expiraEm);
+  return Number.isFinite(limite) && limite > 0 && limite <= agora;
+}
+
+function limparVendasExpiradas() {
+  const agora = Date.now();
+  const vendas = carregarVendasAutorizadas();
+  const mantidas = [];
+  const removidas = [];
+
+  for (const registro of vendas) {
+    if (vendaEstaExpirada(registro, agora)) {
+      removidas.push(registro);
+    } else {
+      mantidas.push(registro);
+    }
+  }
+
+  if (removidas.length === 0) {
+    return 0;
+  }
+
+  try {
+    const tempPath = `${VENDAS_JSON_PATH}.tmp`;
+    fs.writeFileSync(tempPath, JSON.stringify(mantidas, null, 4), "utf8");
+    fs.renameSync(tempPath, VENDAS_JSON_PATH);
+  } catch (error) {
+    console.error("Erro ao gravar data/vendas.json após limpeza:", error?.message || error);
+    return 0;
+  }
+
+  const codigosRemovidos = new Set(
+    removidas
+      .map((item) => (typeof item?.codigo === "string" ? item.codigo : ""))
+      .filter(Boolean)
+  );
+
+  // Remove também do array compartilhado em memória com bot/system/admins.js
+  if (Array.isArray(dataVendasEmMemoria)) {
+    for (let i = dataVendasEmMemoria.length - 1; i >= 0; i--) {
+      const cod = dataVendasEmMemoria[i]?.codigo;
+      if (cod && codigosRemovidos.has(cod)) {
+        dataVendasEmMemoria.splice(i, 1);
+      }
+    }
+  }
+
+  // Encerra imediatamente qualquer sessão ativa dos IDs removidos
+  for (const [sid, sessao] of sessoesAtivas.entries()) {
+    if (sessao && codigosRemovidos.has(sessao.codigo)) {
+      sessoesAtivas.delete(sid);
+    }
+  }
+
+  for (const item of removidas) {
+    console.log(
+      `🗑️ ID expirado e removido: ${item.codigo || "(sem código)"} (${item.motivoExpiracao || "expiração automática"})`
+    );
+  }
+
+  return removidas.length;
+}
+
+// Limpeza automática de IDs expirados a cada 1 minuto
+setInterval(() => {
+  limparVendasExpiradas();
+}, 60 * 1000).unref();
+
 /**
  * Valida correspondência exata com o campo "codigo" de algum registro em data/vendas.json.
  */
@@ -321,15 +395,18 @@ function buscarVendaPorCodigoExato(codigo) {
     return null;
   }
   const vendas = carregarVendasAutorizadas();
-  return (
+  const encontrada =
     vendas.find(
       (registro) =>
         registro &&
         typeof registro.codigo === "string" &&
         registro.codigo.length > 0 &&
         registro.codigo === codigo
-    ) || null
-  );
+    ) || null;
+  if (encontrada && vendaEstaExpirada(encontrada)) {
+    return null;
+  }
+  return encontrada;
 }
 
 /**
@@ -2114,6 +2191,7 @@ app.use((err, req, res, next) => {
 });
 
 if (require.main === module) {
+  limparVendasExpiradas();
   app.listen(PORT, () => {
     const vendasIniciais = carregarVendasAutorizadas();
     const exemploCodigo = vendasIniciais[0]?.codigo || "SEU_CODIGO";
